@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>AutoFlow Studio</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/logo.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <img class="brand-mark" src="/assets/logo.svg" width="36" height="36" alt="AutoFlow">
+        <div><strong>AutoFlow</strong><small>CHROME STUDIO</small></div>
+      </div>
+      <nav class="nav-main" aria-label="Điều hướng chính">
+        <a class="nav-item active" href="/profiles" data-route="profiles" data-short="PF" title="Profiles">Profiles</a>
+        <a class="nav-item" href="/browser" data-route="browser" data-short="BR" title="Browser Live">Browser Live</a>
+        <a class="nav-item" href="/social" data-route="social" data-short="SO" title="Social accounts">Social</a>
+        <a class="nav-item" href="/proxies" data-route="proxies" data-short="PX" title="Proxies">Proxies</a>
+        <a class="nav-item" href="/workflows" data-route="workflows" data-short="WF" title="Workflows">Workflows</a>
+        <a class="nav-item" href="/schedule" data-route="schedule" data-short="SC" title="Schedule">Schedule</a>
+        <a class="nav-item" href="/storage" data-route="storage" data-short="ST" title="Storage">Storage</a>
+        <a class="nav-item" href="/logs" data-route="logs" data-short="LG" title="Logs">Logs</a>
+        <a class="nav-item" href="/extensions" data-route="extensions" data-short="EX" title="Extensions">Extensions</a>
+        <a class="nav-item" href="/developer" data-route="developer" data-short="API" title="Developer API">Developer</a>
+        <a class="nav-item" href="/settings" data-route="settings" data-short="SE" title="Settings">Settings</a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div id="connection-dot" class="connection-dot"></div>
+        <div><strong id="connection-label">Đang kiểm tra</strong><small id="connection-sub">Local Chrome Engine</small></div>
+        <button id="refresh-connection" class="icon-button" title="Kiểm tra lại" type="button">↻</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+      <!-- PROFILES -->
+      <section id="view-profiles" class="view active">
+        <header class="page-header">
+          <div><div class="eyebrow">LOCAL CHROME · ANTI-DETECT</div><h1>Profiles</h1><p>Quản lý nhiều Chrome profile độc lập (proxy, fingerprint, cookies, extensions, session).</p></div>
+          <div class="page-actions">
+            <input id="profile-search" class="input" placeholder="Tìm profile..." aria-label="Tìm profile">
+            <select id="profile-filter" class="input" aria-label="Lọc"><option value="all">Tất cả</option><option value="running">Đang chạy</option><option value="stopped">Đã tắt</option><option value="proxy">Có proxy</option></select>
+            <button id="refresh-profiles-page" class="button button-outline" type="button">↻ Tải lại</button>
+            <button id="new-profile" class="button button-primary" type="button">＋ Tạo profile</button>
+          </div>
+        </header>
+        <div class="bulk-bar" id="profile-bulk" hidden>
+          <span id="profile-selected-count">0 đã chọn</span>
+          <button type="button" data-bulk="launch" class="button button-outline">Mở</button>
+          <button type="button" data-bulk="stop" class="button button-outline">Dừng</button>
+          <button type="button" data-bulk="delete" class="button button-outline danger-text">Xóa</button>
+        </div>
+        <div class="table-wrap"><table class="data-table" id="profiles-table"><thead><tr><th><input type="checkbox" id="profile-check-all" aria-label="Chọn tất cả"></th><th>Tên</th><th>Engine</th><th>Proxy</th><th>OS / Locale</th><th>Trạng thái</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
+      </section>
+
+      <!-- BROWSER LIVE INSPECTOR (AutoFlow v1 enhanced for multi-profile) -->
+      <section id="view-browser" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">LIVE CONTROLLER</div><h1>Browser Live</h1><p>Điều khiển trực tiếp Chrome profile, duyệt DOM/XPath, test selector và chụp màn hình.</p></div>
+          <div class="page-actions">
+            <select id="bl-profile" class="input" aria-label="Chọn profile"></select>
+            <button id="bl-launch" class="button button-primary" type="button">▶ Mở Chrome</button>
+            <button id="bl-stop" class="button button-outline danger-text" type="button">■ Đóng</button>
+            <button id="bl-refresh" class="button button-outline" type="button">↻ Làm mới</button>
+          </div>
+        </header>
+        <div class="bl-grid">
+          <div class="panel compact-panel">
+            <div class="panel-heading"><span>Tab &amp; Điều hướng</span><span id="bl-status-badge" class="badge idle">Đã tắt</span></div>
+            <div class="bl-row">
+              <select id="bl-page" class="input" style="flex:1"><option value="">-- Chọn tab --</option></select>
+              <button id="bl-new-tab" class="button button-outline" type="button">＋ Tab</button>
+              <button id="bl-close-tab" class="button button-outline danger-text" type="button">× Đóng tab</button>
+            </div>
+            <div class="bl-row" style="margin-top:8px">
+              <input id="bl-url" class="input" type="url" placeholder="https://example.com" style="flex:1">
+              <button id="bl-navigate" class="button button-primary" type="button">Mở URL</button>
+            </div>
+          </div>
+
+          <div class="panel compact-panel">
+            <div class="panel-heading"><span>Hành động XPath / CSS</span><button id="bl-screenshot" class="button button-outline" type="button">◎ Chụp ảnh</button></div>
+            <div class="bl-row">
+              <input id="bl-xpath" class="input" placeholder="XPath hoặc CSS (vd: //a[@href] hoặc #search)" style="flex:1">
+              <input id="bl-index" class="input" type="number" min="0" value="0" style="width:76px" title="Index phần tử">
+            </div>
+            <div class="bl-row" style="margin-top:8px">
+              <input id="bl-type-text" class="input" placeholder="Nội dung cần nhập..." style="flex:1">
+              <button id="bl-click" class="button button-outline" type="button">Click</button>
+              <button id="bl-type" class="button button-outline" type="button">Nhập</button>
+              <button id="bl-scroll" class="button button-outline" type="button">Scroll</button>
+              <button id="bl-html" class="button button-outline" type="button">HTML</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="bl-panel-wrap">
+          <div class="panel compact-panel">
+            <div class="panel-heading"><span>Quét Elements trang web</span><span id="bl-el-count" class="muted">0 phần tử</span></div>
+            <div class="bl-row">
+              <select id="bl-el-type" class="input" style="width:140px">
+                <option value="links">Links</option>
+                <option value="inputs">Inputs</option>
+                <option value="buttons">Buttons</option>
+                <option value="images">Images</option>
+                <option value="all">Tất cả</option>
+              </select>
+              <input id="bl-el-xpath" class="input" placeholder="Hoặc XPath tuỳ chọn (để trống dùng bộ lọc bên trái)" style="flex:1">
+              <button id="bl-fetch-elements" class="button button-primary" type="button">Quét elements</button>
+            </div>
+            <div class="bl-elements-wrap">
+              <table class="data-table" id="bl-elements-table">
+                <thead><tr><th>#</th><th>Tag</th><th>Text / Value</th><th>href / name</th><th>Hành động</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bl-grid" style="padding:0;margin-top:14px">
+            <div class="panel compact-panel">
+              <div class="panel-heading"><span>HTML / Log</span><button id="bl-clear-log" class="button button-ghost" type="button">Xóa</button></div>
+              <pre id="bl-log" class="developer-pre" style="max-height:260px">Sẵn sàng.</pre>
+            </div>
+            <div class="panel compact-panel">
+              <div class="panel-heading"><span>Ảnh chụp màn hình</span><label class="muted"><input type="checkbox" id="bl-fullpage"> Full page</label></div>
+              <div id="bl-shot-empty" class="preview-empty"><div class="preview-glyph">◎</div><span>Bấm Chụp ảnh để xem</span></div>
+              <img id="bl-shot-img" alt="Screenshot" style="width:100%;max-height:280px;object-fit:contain;border-radius:8px" hidden>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SOCIAL -->
+      <section id="view-social" class="view">
+        <header class="page-header">
+          <div>
+            <div class="eyebrow">ACCOUNTS</div>
+            <h1>Social</h1>
+            <p>Quản lý tài khoản social theo profile — cột là từng nền tảng.</p>
+          </div>
+          <div class="page-actions">
+            <input id="social-search" class="input" placeholder="Tìm profile / email / username…" aria-label="Tìm social">
+            <select id="social-status-filter" class="input" aria-label="Lọc trạng thái">
+              <option value="">Mọi trạng thái</option>
+              <option value="not_created">Chưa tạo</option>
+              <option value="created">Đã tạo</option>
+              <option value="block">Block</option>
+            </select>
+            <select id="social-platform-filter" class="input" aria-label="Lọc nền tảng">
+              <option value="">Mọi nền tảng</option>
+              <option value="gmail">Gmail</option>
+              <option value="facebook">Facebook</option>
+              <option value="tiktok">TikTok</option>
+              <option value="instagram">Instagram</option>
+              <option value="threads">Threads</option>
+              <option value="pinterest">Pinterest</option>
+            </select>
+            <button id="refresh-social-page" class="button button-outline" type="button">↻ Tải lại</button>
+          </div>
+        </header>
+        <div class="social-legend">
+          <span><i class="social-dot not_created"></i> Chưa tạo</span>
+          <span><i class="social-dot created"></i> Đã tạo</span>
+          <span><i class="social-dot block"></i> Block</span>
+          <span class="muted">Thông tin chung (email/họ tên…) theo profile · mỗi cột cấu hình riêng nền tảng · <code>{{common.email}}</code> / <code>{{social.facebook.username}}</code></span>
+        </div>
+        <div class="table-wrap social-matrix-wrap">
+          <table class="data-table social-matrix" id="social-matrix"><thead></thead><tbody></tbody></table>
+          <div id="social-empty" class="palette-empty" hidden>Chưa có profile. Tạo ở trang Profiles.</div>
+        </div>
+      </section>
+
+      <!-- PROXIES -->
+      <section id="view-proxies" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">MẠNG</div><h1>Proxies</h1><p>Kho proxy HTTP/HTTPS/SOCKS5 — hỗ trợ xác thực không popup qua Proxy Bridge nội bộ &amp; kiểm tra GeoIP.</p></div>
+          <div class="page-actions"><button id="new-proxy" class="button button-primary" type="button">＋ Thêm proxy</button></div>
+        </header>
+        <div class="table-wrap"><table class="data-table" id="proxies-table"><thead><tr><th>Tên</th><th>Giá trị</th><th>Kiểm tra gần nhất</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
+      </section>
+
+      <!-- WORKFLOWS LIST -->
+      <section id="view-flows" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">AUTOMATION</div><h1>Workflows</h1><p>Danh sách flow — hỗ trợ tạo trực quan, xuất/nhập JSON.</p></div>
+          <div class="page-actions">
+            <input id="flow-search" class="input" placeholder="Tìm flow..." aria-label="Tìm flow">
+            <select id="flow-label-filter" class="input" aria-label="Lọc theo nhãn social">
+              <option value="">Tất cả nhãn</option>
+              <option value="gmail">Gmail</option>
+              <option value="facebook">Facebook</option>
+              <option value="tiktok">TikTok</option>
+              <option value="instagram">Instagram</option>
+              <option value="threads">Threads</option>
+              <option value="pinterest">Pinterest</option>
+              <option value="none">Chưa gắn nhãn</option>
+            </select>
+            <button id="refresh-flows" class="button button-outline" type="button">↻ Tải lại</button>
+            <button id="import-flow" class="button button-outline" type="button" title="Nhập flow JSON">⇓ Nhập (.json)</button>
+            <input id="import-flow-file" type="file" accept="application/json,.json" hidden>
+            <button id="new-flow" class="button button-primary" type="button">＋ Tạo flow</button>
+          </div>
+        </header>
+        <div class="table-wrap">
+          <table class="data-table" id="flows-table">
+            <thead><tr><th>Tên</th><th>Nhãn</th><th>Mô tả</th><th>Node</th><th>ID</th><th>Tạo lúc</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div id="flows-empty" class="palette-empty" hidden>Chưa có flow. Bấm ＋ Tạo flow hoặc ⇓ Nhập.</div>
+        </div>
+      </section>
+
+      <!-- WORKFLOW EDITOR CANVAS -->
+      <section id="view-workflows" class="view view-workflows">
+        <div class="workflow-shell editor-only">
+          <div class="workflow-main">
+            <header class="topbar workflow-topbar">
+              <button id="back-to-flows" class="button button-ghost back-flows" type="button">← Flows</button>
+              <div class="workflow-identity">
+                <input id="flow-name" class="flow-name" aria-label="Tên flow" placeholder="Đặt tên flow" maxlength="120">
+                <input id="flow-description" class="flow-description" aria-label="Mô tả flow" placeholder="Mô tả ngắn (tuỳ chọn)" maxlength="500">
+                <div class="flow-labels" id="flow-labels" role="group" aria-label="Nhãn social"></div>
+              </div>
+              <div class="top-actions">
+                <span id="step-count" class="step-count chip">0 node</span>
+                <span id="save-state" class="save-state"></span>
+                <button id="toggle-node-library" class="button button-outline panel-toggle-btn" type="button" title="Đóng/mở thư viện Node" aria-pressed="false">☰ Node</button>
+                <button id="toggle-node-detail" class="button button-outline panel-toggle-btn" type="button" title="Đóng/mở chi tiết Node" aria-pressed="false">◫ Chi tiết</button>
+                <button id="auto-layout" class="button button-outline" type="button" title="Tự sắp xếp">✦ Layout</button>
+                <button id="add-step" class="button button-outline" type="button">＋ Node</button>
+                <button id="export-flow" class="button button-ghost" type="button" title="Xuất flow ra file JSON">⇪ Xuất</button>
+                <button id="save-flow" class="button button-ghost" type="button">Lưu</button>
+                <button id="run-flow" class="button button-primary" type="button"><span class="play-icon">▶</span> Chạy</button>
+                <button id="stop-flow" class="button button-outline danger-outline" type="button" title="Dừng flow đang chạy" hidden>■ Dừng</button>
+                <button id="delete-flow" class="icon-button danger" title="Xóa flow" type="button">⌫</button>
+              </div>
+            </header>
+            <div class="workspace">
+              <section class="editor-pane">
+                <button id="reopen-node-library" class="panel-reopen panel-reopen-left" type="button" title="Mở thư viện Node" hidden>☰ Node</button>
+                <button id="reopen-node-detail" class="panel-reopen panel-reopen-right" type="button" title="Mở chi tiết Node" hidden>◫ Chi tiết</button>
+                <div class="builder-shell">
+                  <aside class="node-library" id="node-library" aria-label="Thư viện node">
+                    <div class="library-head">
+                      <div class="library-head-text"><strong>Node</strong><small>Kéo · dblclick</small></div>
+                      <button id="collapse-node-library" class="panel-close" type="button" title="Thu panel Node" aria-label="Thu panel Node">‹</button>
+                    </div>
+                    <label class="node-search"><span>⌕</span><input id="node-search" type="search" placeholder="Tìm..." aria-label="Tìm node"></label>
+                    <div id="node-palette" class="node-palette"></div>
+                  </aside>
+                  <section id="flow-canvas" class="flow-canvas" aria-label="Canvas flow">
+                    <div class="canvas-tools-layer">
+                      <div class="zoom-controls" aria-label="Điều khiển thu phóng">
+                        <button id="zoom-out" type="button" title="Thu nhỏ">−</button>
+                        <button id="zoom-reset" type="button" title="Đặt lại 100%"><span id="zoom-level">100%</span></button>
+                        <button id="zoom-in" type="button" title="Phóng to">＋</button>
+                      </div>
+                      <div class="canvas-tip">Kéo nền · nối cổng xanh · {{variables.x}}</div>
+                    </div>
+                    <div id="run-progress" class="run-progress" hidden>
+                      <span class="run-progress-dot" aria-hidden="true"></span>
+                      <span class="run-progress-prefix">Đang chạy</span>
+                      <span id="run-progress-label">—</span>
+                    </div>
+                    <div id="step-list" class="step-list"></div>
+                    <div id="canvas-empty" class="canvas-empty" hidden>
+                      <strong>Canvas trống</strong>
+                      <span>Kéo node từ thư viện bên trái, hoặc bấm ＋ Node</span>
+                    </div>
+                    <button id="add-step-bottom" class="add-bottom" type="button">＋ Thêm node</button>
+                  </section>
+                </div>
+              </section>
+              <aside class="right-pane" id="right-pane">
+                <div class="pane-tabs">
+                  <button id="tab-node" class="pane-tab" type="button">Node</button>
+                  <button id="tab-run" class="pane-tab active" type="button">Chạy</button>
+                  <button id="tab-debug" class="pane-tab" type="button">Debug</button>
+                  <button id="tab-history" class="pane-tab" type="button">Lịch sử</button>
+                  <button id="collapse-node-detail" class="panel-close pane-close" type="button" title="Thu chi tiết" aria-label="Thu panel chi tiết">›</button>
+                </div>
+                <div id="node-pane" class="run-pane-scroll" hidden>
+                  <div id="node-inspector" class="node-inspector">
+                    <div class="inspector-empty">
+                      <strong>Chưa chọn node</strong>
+                      <span>Bấm một node trên canvas để xem và sửa cấu hình chi tiết bên phải.</span>
+                    </div>
+                  </div>
+                </div>
+                <div id="run-pane" class="run-pane-scroll">
+                  <div class="panel compact-panel run-profile-panel">
+                    <div class="panel-heading">
+                      <span>Profile chạy</span>
+                      <button id="refresh-profiles" class="icon-button" title="Tải lại profile" type="button">↻</button>
+                    </div>
+                    <div class="run-profile-toolbar">
+                      <button id="run-profiles-select-all" class="button button-ghost" type="button">Chọn tất cả</button>
+                      <button id="run-profiles-clear" class="button button-ghost" type="button">Bỏ chọn</button>
+                      <span id="run-profiles-count" class="run-profiles-count muted">0</span>
+                    </div>
+                    <div id="run-profile-list" class="run-profile-list" role="listbox" aria-label="Chọn Chrome Profile" aria-multiselectable="true"></div>
+                    <div class="run-batch-options">
+                      <label class="run-batch-field">Song song
+                        <input id="run-concurrency" class="input" type="number" min="1" max="20" value="2">
+                      </label>
+                      <label class="run-batch-field">Nghỉ giữa batch (giây)
+                        <input id="run-batch-delay" class="input" type="number" min="0" max="3600" step="0.5" value="0">
+                      </label>
+                    </div>
+                    <label class="run-close-after field checkbox">
+                      <input id="run-close-profile" type="checkbox" checked>
+                      <span>Đóng profile sau khi chạy</span>
+                    </label>
+                    <div id="profile-hint" class="field-hint">Chọn 1 hoặc nhiều Chrome profile · ● đang mở</div>
+                  </div>
+                  <div class="panel run-panel compact-panel">
+                    <div class="panel-heading"><span>Trạng thái</span><span id="run-badge" class="badge idle">Chưa chạy</span></div>
+                    <div id="run-summary" class="run-summary">Chọn profile rồi Chạy.</div>
+                    <div id="run-error" class="run-error" hidden></div>
+                    <div class="run-buttons">
+                      <button id="stop-run" class="button button-outline" type="button" disabled>■ Dừng</button>
+                      <button id="refresh-shot" class="button button-outline" type="button" disabled>↻ Ảnh</button>
+                    </div>
+                    <div class="run-buttons debug-controls" id="debug-controls" hidden>
+                      <button id="debug-continue" class="button button-primary" type="button">▶ Tiếp tục</button>
+                      <button id="debug-next" class="button button-outline" type="button">→ Bước tiếp</button>
+                    </div>
+                    <div class="run-buttons">
+                      <button id="open-record" class="button button-outline" type="button">◎ Ghi trang</button>
+                    </div>
+                  </div>
+                  <details class="panel compact-panel vars-panel" open>
+                    <summary class="panel-label">BIẾN FLOW</summary>
+                    <textarea id="flow-variables" class="code-area vars-area" placeholder='{"count":0}'></textarea>
+                    <p class="field-hint">Gõ <code>{{</code> để gợi ý · <code>{{variables.x}}</code> · <code>{{loopData.id}}</code> · <code>{{storage.Bảng}}</code> · <code>{{$date('dd/MM/yyyy')}}</code></p>
+                  </details>
+                  <details class="panel compact-panel preview-panel">
+                    <summary class="panel-heading"><span>Xem trước</span><span class="preview-label">PNG</span></summary>
+                    <div id="preview-empty" class="preview-empty"><div class="preview-glyph">◎</div><span>Screenshot tab</span></div>
+                    <img id="screenshot" alt="Ảnh chụp màn hình Chrome" hidden>
+                  </details>
+                </div>
+                <div id="debug-pane" class="run-pane-scroll" hidden>
+                  <div id="debug-run-error" class="run-error" hidden></div>
+                  <div class="panel compact-panel debug-ctx-panel" id="debug-ctx-panel">
+                    <div class="panel-heading"><span>Context</span><span id="debug-ctx-badge" class="muted">—</span></div>
+                    <div class="debug-ctx-tabs" id="debug-ctx-tabs" role="tablist">
+                      <button type="button" class="debug-ctx-tab active" data-ctx="variables">Variables</button>
+                      <button type="button" class="debug-ctx-tab" data-ctx="loopData">Loop data</button>
+                      <button type="button" class="debug-ctx-tab" data-ctx="loop">Loop</button>
+                      <button type="button" class="debug-ctx-tab" data-ctx="storage">Storage</button>
+                      <button type="button" class="debug-ctx-tab" data-ctx="steps">Step results</button>
+                      <button type="button" class="debug-ctx-tab" data-ctx="entry">Node</button>
+                    </div>
+                    <pre id="debug-ctx-view" class="developer-pre debug-output debug-ctx-view">Chưa có dữ liệu debug.</pre>
+                  </div>
+                  <div class="panel log-panel compact-panel">
+                    <div class="panel-heading">
+                      <span>Nhật ký</span>
+                      <div class="log-heading-actions">
+                        <div class="log-view-toggle" id="log-view-toggle" role="tablist">
+                          <button type="button" class="log-view-btn active" data-log-view="user">Người dùng</button>
+                          <button type="button" class="log-view-btn" data-log-view="json">JSON</button>
+                        </div>
+                        <span id="log-count" class="muted">0</span>
+                      </div>
+                    </div>
+                    <div id="run-log" class="run-log" data-view="user"><div class="empty-log">Chưa có sự kiện.</div></div>
+                  </div>
+                </div>
+                <div id="history-pane" hidden>
+                  <div class="panel"><div class="panel-heading"><span>Lần chạy gần đây</span></div><div id="history-list" class="history-list"></div></div>
+                </div>
+              </aside>
+            </div>
+          </div>
+        </div>
+        <span id="breadcrumb-name" hidden>Flow mới</span>
+      </section>
+
+      <!-- SCHEDULE -->
+      <section id="view-schedule" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">TỰ ĐỘNG</div><h1>Schedule</h1><p>Lịch chạy flow theo interval hoặc cron 5 trường + retry backoff + catch-up.</p></div>
+          <div class="page-actions">
+            <input id="schedule-search" class="input" type="search" placeholder="Tìm tên / flow / profile...">
+            <select id="schedule-filter-enabled" class="input"><option value="all">Bật &amp; tắt</option><option value="on">Đang bật</option><option value="off">Đang tắt</option></select>
+            <select id="schedule-filter-kind" class="input"><option value="all">Mọi loại</option><option value="interval">Interval</option><option value="cron">Cron</option></select>
+            <select id="schedule-filter-status" class="input"><option value="all">Mọi lần chạy</option><option value="success">Hoàn tất</option><option value="error">Lỗi</option><option value="running">Đang chạy</option><option value="retrying">Đang retry</option><option value="never">Chưa chạy</option></select>
+            <span id="schedule-filter-count" class="muted" aria-live="polite"></span>
+            <button id="new-schedule" class="button button-primary" type="button">＋ Thêm lịch</button>
+          </div>
+        </header>
+        <div class="table-wrap"><table class="data-table" id="schedules-table"><thead><tr><th>Tên</th><th>Flow</th><th>Profiles</th><th>Lịch</th><th>Trạng thái</th><th>Retry</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
+      </section>
+
+      <dialog id="schedule-history-dialog">
+        <div class="dialog-title"><span id="schedule-history-title">Lịch sử lịch</span><button class="icon-button" id="schedule-history-close" type="button" aria-label="Đóng">×</button></div>
+        <p id="schedule-history-meta" class="field-hint"></p>
+        <div id="schedule-history-list" class="history-list schedule-history-list"></div>
+        <div class="dialog-actions">
+          <button class="button button-ghost" id="schedule-history-refresh" type="button">↻ Tải lại</button>
+          <button class="button button-outline" id="schedule-history-close-btn" type="button">Đóng</button>
+        </div>
+      </dialog>
+
+      <!-- STORAGE -->
+      <section id="view-storage" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">DỮ LIỆU</div><h1>Storage</h1><p>Bảng dữ liệu JSON lưu bền vững SQLite — tham chiếu <code>{{storage.TênBảng}}</code>.</p></div>
+          <div class="page-actions"><button id="new-table" class="button button-primary" type="button">＋ Tạo bảng</button></div>
+        </header>
+        <div class="split-pane">
+          <div class="table-wrap"><table class="data-table" id="storage-table"><thead><tr><th>Tên</th><th>Số dòng</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
+          <div class="panel" id="storage-editor">
+            <div class="panel-heading"><span id="storage-editor-title">Chọn bảng</span></div>
+            <textarea id="storage-rows" class="code-area" placeholder='JSON mảng, ví dụ: [{"url":"https://example.com"}]' disabled></textarea>
+            <button id="save-table-rows" class="button button-primary" type="button" disabled>Lưu dòng</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- LOGS -->
+      <section id="view-logs" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">LỊCH SỬ</div><h1>Logs</h1><p>Nhật ký lần chạy lưu SQLite — bấm một dòng để xem chi tiết từng bước và context.</p></div>
+          <div class="page-actions">
+            <input id="logs-search" class="input" type="search" placeholder="Tìm flow / profile...">
+            <select id="logs-filter-status" class="input"><option value="all">Mọi trạng thái</option><option value="success">Hoàn tất</option><option value="error">Lỗi</option><option value="cancelled">Đã dừng</option><option value="running">Đang chạy</option><option value="paused">Debug</option></select>
+            <select id="logs-filter-source" class="input"><option value="all">Mọi nguồn</option><option value="manual">Chạy tay</option><option value="schedule">Schedule</option></select>
+            <span id="logs-filter-count" class="muted" aria-live="polite"></span>
+            <button id="refresh-logs" class="button button-outline" type="button">↻ Tải lại</button>
+            <button id="clear-logs" class="button button-outline danger-text" type="button">Xóa logs</button>
+          </div>
+        </header>
+        <div class="split-pane logs-split">
+          <div class="table-wrap logs-table-wrap">
+            <table class="data-table" id="logs-table"><thead><tr><th>Thời gian</th><th>Flow</th><th>Profile</th><th>Trạng thái</th><th>Bước</th></tr></thead><tbody></tbody></table>
+          </div>
+          <div class="panel logs-detail" id="logs-detail">
+            <div class="panel-heading">
+              <span id="logs-detail-title">Chọn lần chạy</span>
+              <div class="row-actions">
+                <div class="log-view-toggle" id="logs-detail-view-toggle" hidden>
+                  <button type="button" class="log-view-btn active" data-logs-view="user">Người dùng</button>
+                  <button type="button" class="log-view-btn" data-logs-view="json">JSON</button>
+                </div>
+                <button id="logs-open-flow" class="button button-outline" type="button" hidden>Mở flow</button>
+              </div>
+            </div>
+            <div id="logs-detail-meta" class="field-hint">Chọn một dòng bên trái để xem nhật ký bước, lỗi và context.</div>
+            <div id="logs-detail-error" class="run-error" hidden></div>
+            <div class="debug-ctx-tabs" id="logs-detail-tabs" hidden>
+              <button type="button" class="debug-ctx-tab active" data-logs-ctx="entries">Nhật ký</button>
+              <button type="button" class="debug-ctx-tab" data-logs-ctx="variables">Variables</button>
+              <button type="button" class="debug-ctx-tab" data-logs-ctx="loopData">Loop data</button>
+              <button type="button" class="debug-ctx-tab" data-logs-ctx="storage">Storage</button>
+              <button type="button" class="debug-ctx-tab" data-logs-ctx="steps">Step results</button>
+              <button type="button" class="debug-ctx-tab" data-logs-ctx="raw">Raw JSON</button>
+            </div>
+            <div id="logs-detail-entries" class="run-log logs-detail-entries" hidden></div>
+            <pre id="logs-detail-json" class="developer-pre debug-output logs-detail-json" hidden></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- EXTENSIONS -->
+      <section id="view-extensions" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">CHROME EXTENSIONS</div><h1>Extensions</h1><p>Đăng ký thư mục extension unpacked trên máy — tự động nạp vào Chrome bằng <code>--load-extension=</code> khi mở profile đã gán.</p></div>
+          <div class="page-actions"><button id="new-extension" class="button button-primary" type="button">＋ Thêm extension</button></div>
+        </header>
+        <div class="table-wrap"><table class="data-table" id="extensions-table"><thead><tr><th>Tên</th><th>Đường dẫn</th><th>Ghi chú / Profiles</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
+      </section>
+
+      <!-- DEVELOPER API -->
+      <section id="view-developer" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">LOCAL &amp; WEBHOOK API</div><h1>Developer</h1><p>HTTP API v2 + OpenAPI docs + tương thích ngược AutoFlow v1 (<code>/api/scripts/execute/:flowId</code>, <code>/api/browser/*</code>).</p></div>
+          <div class="page-actions">
+            <button id="open-api-docs" class="button button-outline" type="button">Mở docs</button>
+            <a class="button button-ghost" href="/api-docs" id="open-api-docs-tab">Tab mới</a>
+            <button id="refresh-developer" class="button button-outline" type="button">↻ Kiểm tra</button>
+          </div>
+        </header>
+        <div class="developer-grid">
+          <div class="panel compact-panel">
+            <div class="panel-label">BASE URL</div>
+            <code id="developer-base" class="developer-code">http://127.0.0.1:3750</code>
+            <p class="field-hint">OpenAPI YAML: <a href="/api-docs/v2.yaml">v2.yaml</a> · <a href="/api-docs/v1.yaml">v1.yaml</a></p>
+          </div>
+          <div class="panel compact-panel">
+            <div class="panel-label">TRẠNG THÁI</div>
+            <div id="developer-status" class="run-summary">Đang kiểm tra…</div>
+          </div>
+        </div>
+        <div class="panel compact-panel developer-docs-panel">
+          <div class="panel-heading"><span>Tài liệu API</span><span class="muted" id="developer-docs-hint">/api-docs</span></div>
+          <iframe id="developer-docs-frame" class="developer-docs-frame" title="AutoFlow API docs" src="/api-docs"></iframe>
+        </div>
+        <div class="table-wrap" style="margin-top:16px">
+          <table class="data-table" id="developer-endpoints">
+            <thead><tr><th>Method</th><th>Path</th><th>Mô tả</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="panel compact-panel" style="margin-top:16px">
+          <div class="panel-label">VÍ DỤ CURL</div>
+          <pre id="developer-curl" class="developer-pre"></pre>
+        </div>
+      </section>
+
+      <!-- SETTINGS (Standalone Local Chrome) -->
+      <section id="view-settings" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">HỆ THỐNG</div><h1>Settings</h1><p>Cấu hình Local Chrome Engine (puppeteer-real-browser) và số luồng chạy song song.</p></div>
+        </header>
+        <form id="settings-form" class="settings-form">
+          <label>Đường dẫn Chrome tuỳ chọn (để trống để tự tìm Chrome cài sẵn trên máy)
+            <input name="chromeExecutablePath" class="input" placeholder="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome">
+          </label>
+          <label>Số profile chạy song song (batch)
+            <input name="concurrency" class="input" type="number" min="1" max="20" value="2">
+          </label>
+          <label class="field checkbox" style="display:flex;align-items:center;gap:8px">
+            <input name="defaultHeadless" type="checkbox">
+            <span>Mặc định chạy Headless (ẩn cửa sổ Chrome)</span>
+          </label>
+          <label class="field checkbox" style="display:flex;align-items:center;gap:8px">
+            <input name="defaultTurnstile" type="checkbox">
+            <span>Mặc định bật Turnstile solver (puppeteer-real-browser)</span>
+          </label>
+          <div class="panel compact-panel" style="padding:14px 16px">
+            <div class="panel-label">ENGINE FOXPROFILE (TUỲ CHỌN)</div>
+            <p class="field-hint" style="margin-top:0">Kết nối một FoxProfile đang chạy để tạo profile Camoufox / fingerprint-chromium (anti-detect mức lõi trình duyệt). Profile Local Chrome không bị ảnh hưởng.</p>
+            <label class="field checkbox" style="display:flex;align-items:center;gap:8px">
+              <input name="foxprofileEnabled" type="checkbox">
+              <span>Bật engine FoxProfile</span>
+            </label>
+            <label>FoxProfile URL
+              <input name="foxprofileUrl" class="input" placeholder="http://127.0.0.1:8000">
+            </label>
+            <label>API token (để trống nếu FoxProfile không bật token)
+              <input name="foxprofileToken" class="input" type="password" autocomplete="off">
+            </label>
+            <div class="bl-row" style="margin-top:8px">
+              <button id="fox-test" class="button button-outline" type="button">Kiểm tra kết nối</button>
+              <button id="fox-sync" class="button button-outline" type="button">⇄ Liên kết profile có sẵn trên FoxProfile</button>
+            </div>
+            <p class="field-hint" id="fox-status"></p>
+          </div>
+          <button class="button button-primary" type="submit">Lưu cài đặt</button>
+          <p class="field-hint" id="settings-hint"></p>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- DIALOGS -->
+  <dialog id="add-dialog"><form method="dialog"><div class="dialog-title">Thêm bước mới <button class="icon-button" value="cancel" type="submit" aria-label="Đóng">×</button></div><p>Chọn thao tác trình duyệt để đưa vào flow.</p><div id="step-options" class="step-options"></div></form></dialog>
+  <dialog id="form-dialog"><form id="form-dialog-form" method="dialog"><div class="dialog-title"><span id="form-dialog-title">Form</span><button class="icon-button" value="cancel" type="submit">×</button></div><div id="form-dialog-body" class="form-dialog-body"></div><div class="dialog-actions"><button class="button button-ghost" value="cancel" type="submit">Hủy</button><button class="button button-primary" id="form-dialog-save" type="button">Lưu</button></div></form></dialog>
+  <dialog id="social-accounts-dialog">
+    <div class="dialog-title"><span id="social-accounts-title">Social accounts</span><button class="icon-button" id="social-accounts-close" type="button" aria-label="Đóng">×</button></div>
+    <p class="muted" id="social-accounts-hint">Thông tin chung dùng chung mọi nền tảng · mỗi tab chỉ lưu cấu hình riêng.</p>
+    <div class="social-common-block" id="social-accounts-common"></div>
+    <div class="social-tabs" id="social-accounts-tabs" role="tablist"></div>
+    <div class="social-panel" id="social-accounts-panel"></div>
+    <div class="dialog-actions">
+      <button class="button button-ghost" id="social-accounts-cancel" type="button">Hủy</button>
+      <button class="button button-primary" id="social-accounts-save" type="button">Lưu</button>
+    </div>
+  </dialog>
+  <dialog id="social-cell-dialog">
+    <div class="dialog-title"><span id="social-cell-title">Sửa tài khoản</span><button class="icon-button" id="social-cell-close" type="button" aria-label="Đóng">×</button></div>
+    <p class="muted" id="social-cell-hint"></p>
+    <div class="social-common-readonly" id="social-cell-common"></div>
+    <div class="social-panel social-cell-panel" id="social-cell-panel"></div>
+    <div class="dialog-actions">
+      <button class="button button-ghost" id="social-cell-cancel" type="button">Hủy</button>
+      <button class="button button-primary" id="social-cell-save" type="button">Lưu</button>
+    </div>
+  </dialog>
+  <dialog id="file-picker-dialog">
+    <div class="dialog-title"><span id="file-picker-title">Chọn file</span><button class="icon-button" id="file-picker-close" type="button" aria-label="Đóng">×</button></div>
+    <p id="file-picker-hint" class="muted">Duyệt trong <code>data/files</code></p>
+    <div class="file-picker-nav">
+      <button id="file-picker-up" class="button button-ghost" type="button">↑ Lên</button>
+      <div id="file-picker-path" class="file-picker-path">/</div>
+    </div>
+    <div id="file-picker-list" class="file-picker-list" role="listbox"></div>
+    <div class="dialog-actions">
+      <button class="button button-ghost" id="file-picker-cancel" type="button">Hủy</button>
+      <button class="button button-primary" id="file-picker-select" type="button" disabled>Chọn</button>
+    </div>
+  </dialog>
+  <dialog id="record-dialog">
+    <div class="dialog-title">Recorder trang <button class="icon-button" id="record-close" type="button" aria-label="Đóng">×</button></div>
+    <p>Quét phần tử hoặc ghi thao tác click, nhập liệu, phím và cuộn trực tiếp từ Chrome profile đang mở.</p>
+    <div class="form-dialog-body">
+      <label>Profile<select id="record-profile" class="input"></select></label>
+      <div class="dialog-actions" style="justify-content:flex-start">
+        <button id="record-refresh" class="button button-primary" type="button">Quét trang</button>
+        <button id="record-add-navigate" class="button button-outline" type="button">＋ Mở URL hiện tại</button>
+      </div>
+      <div class="dialog-actions" style="justify-content:flex-start">
+        <button id="record-start" class="button button-primary" type="button">● Bắt đầu ghi</button>
+        <button id="record-stop" class="button button-outline" type="button" disabled>■ Dừng ghi</button>
+        <button id="record-add-events" class="button button-outline" type="button" disabled>＋ Thêm thao tác</button>
+      </div>
+      <div id="record-live-status" class="field-hint">Recorder chưa chạy.</div>
+      <div id="record-live-events" class="record-live-events"></div>
+      <div id="record-page-info" class="field-hint">Chưa quét.</div>
+      <div id="record-candidates" class="step-options" style="max-height:320px;overflow:auto"></div>
+    </div>
+  </dialog>
+  <dialog id="profile-tools-dialog">
+    <div class="dialog-title"><span id="profile-tools-title">Profile Tools</span><button class="icon-button" id="profile-tools-close" type="button" aria-label="Đóng">×</button></div>
+    <p id="profile-tools-hint" class="muted"></p>
+    <div id="profile-tools-body" class="form-dialog-body"></div>
+    <div class="dialog-actions" id="profile-tools-actions"></div>
+  </dialog>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

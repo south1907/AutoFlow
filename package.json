@@ -1,0 +1,24 @@
+{
+  "name": "autoflow",
+  "version": "2.1.0",
+  "description": "Standalone Anti-Detect Chrome Multi-Profile & Visual Automation Studio",
+  "main": "./src/main/standalone.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/main/standalone.js",
+    "test": "node --test test/*.test.js",
+    "workflow": "node scripts/workflow-tool.js",
+    "postinstall": "patch-package"
+  },
+  "author": "",
+  "dependencies": {
+    "better-sqlite3": "^12.11.1",
+    "puppeteer-real-browser": "^1.3.17",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "patch-package": "^8.0.1"
+  }
+}

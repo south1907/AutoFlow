@@ -1,0 +1,749 @@
+"use strict";
+
+const http = require("node:http");
+const fs = require("node:fs");
+const path = require("node:path");
+const { appVersion } = require("../defineLocation");
+const browserAdapter = require("../browser");
+const { openDatabase, defaultDataDir } = require("../../core/db");
+const {
+  SettingsStore, ProxyStore, StorageStore, LogStore, ScheduleStore, ExtensionStore
+} = require("../../core/app-data");
+const { FlowStore } = require("../../core/store");
+const { exportFlowPackage, parseFlowImport, uniqueFlowName } = require("../../core/flow");
+const { FlowRunner } = require("../../core/runner");
+const { Scheduler } = require("../../core/scheduler");
+const { listUnderRoot } = require("../../core/data-actions");
+const {
+  parseSnapshotCandidates, suggestSteps,
+  recorderInstallScript, recorderDrainScript, recordedEventsToSteps
+} = require("../../core/recording");
+const { createDeveloperApi } = require("../../core/developer-api");
+const {
+  SOCIAL_TYPES,
+  SOCIAL_STATUSES,
+  normalizeType,
+  normalizeAccount,
+  normalizeCommon,
+  normalizeSocialAccounts,
+  normalizeSocialEnabled,
+  socialAccountsForContext,
+  mergeAccountForContext,
+  assertFlowSocialReady
+} = require("../../core/social-accounts");
+const { LocalBrowserEngine } = require("../../engine/local-browser-engine");
+const { EngineRouter } = require("../../engine/engine-router");
+
+const projectRoot = path.resolve(__dirname, "../../..");
+const publicDir = path.join(projectRoot, "public");
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".json": "application/json; charset=utf-8"
+};
+
+function json(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization"
+  });
+  res.end(body);
+}
+
+function sendFile(res, file, method = "GET") {
+  const bytes = fs.readFileSync(file);
+  res.writeHead(200, {
+    "Content-Type": MIME[path.extname(file)] || "application/octet-stream",
+    "Content-Length": bytes.length,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff"
+  });
+  res.end(method === "HEAD" ? undefined : bytes);
+}
+
+async function readJson(req) {
+  let raw = "";
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > 10_000_000) throw Object.assign(new Error("Dữ liệu quá lớn"), { status: 413 });
+  }
+  try { return JSON.parse(raw || "{}"); } catch {
+    throw Object.assign(new Error("JSON không hợp lệ"), { status: 400 });
+  }
+}
+
+function createAppContext(options = {}) {
+  const dataDir = options.dataDir || defaultDataDir();
+  const db = options.db || openDatabase(dataDir);
+  const settings = options.settings || new SettingsStore(db);
+  const raw = settings.raw();
+  const store = options.store || new FlowStore(db);
+  const proxies = options.proxies || new ProxyStore(db);
+  const storage = options.storage || new StorageStore(db);
+  const logs = options.logs || new LogStore(db);
+  if (typeof logs.recoverInterrupted === "function") logs.recoverInterrupted();
+  const schedules = options.schedules || new ScheduleStore(db);
+  const extensions = options.extensions || new ExtensionStore(db);
+  const filesRoot = options.filesRoot || path.join(dataDir, "files");
+  fs.mkdirSync(filesRoot, { recursive: true });
+
+  const local = options.localEngine || new LocalBrowserEngine({
+    db,
+    dataDir,
+    extensionStore: extensions,
+    settingsStore: settings,
+    connector: options.connector,
+    geoLookup: options.geoLookup
+  });
+  const client = options.client || new EngineRouter({ local, settingsStore: settings });
+  if (typeof client.ensureDefaultProfile === "function") {
+    client.ensureDefaultProfile();
+  }
+  // Browser Live + legacy /api/browser/* drive Local Chrome sessions directly
+  browserAdapter.bindEngine(local);
+
+  const runner = options.runner || new FlowRunner(client, {
+    logStore: logs,
+    concurrency: raw.concurrency || 2,
+    filesRoot
+  });
+  runner.concurrency = raw.concurrency || 2;
+  runner.setStorageProvider(() => storage.asContext());
+  runner.setStorageStore(storage);
+  runner.setFilesRoot(filesRoot);
+  runner.setFlowResolver((id) => store.get(id));
+
+  const scheduler = options.scheduler || new Scheduler({ scheduleStore: schedules, flowStore: store, runner });
+  return {
+    dataDir, db, filesRoot, settings, client, local, store, proxies, storage, logs, schedules, extensions, runner, scheduler
+  };
+}
+
+function createServer(options = {}) {
+  const ctx = createAppContext(options);
+  const { settings, client, store, proxies, storage, logs, schedules, extensions, runner, scheduler, dataDir, db, filesRoot } = ctx;
+  if (options.autoScheduler !== false) scheduler.start();
+  const developerApi = options.developerApi || createDeveloperApi({ client, store, runner, dataDir, db });
+  const recordingSessions = new Map();
+  ctx.developerApi = developerApi;
+
+  if (typeof scheduler.setSocialGuard === "function") {
+    scheduler.setSocialGuard((flow, profiles) => assertFlowSocialReady(flow, profiles, developerApi.meta));
+  }
+  if (typeof runner.setSocialProvider === "function") {
+    runner.setSocialProvider((profileName) => {
+      if (!developerApi.meta?.getSocialBundle) return { common: {}, social: {} };
+      const { common, accounts } = developerApi.meta.getSocialBundle(profileName);
+      return { common, accounts, social: socialAccountsForContext(common, accounts) };
+    });
+  }
+
+  const apiToken = options.apiToken ?? process.env.AUTOFLOW_API_TOKEN ?? "";
+
+  const server = http.createServer(async (req, res) => {
+    const host = req.headers.host || `127.0.0.1:${appVersion.inforApp.port}`;
+    const url = new URL(req.url, `http://${host}`);
+    const pathname = url.pathname;
+
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Max-Age": "86400"
+      });
+      return res.end();
+    }
+
+    if (apiToken && pathname.startsWith("/api/") && pathname !== "/api/health" && pathname !== "/api/status") {
+      const auth = String(req.headers.authorization || "");
+      if (auth !== `Bearer ${apiToken}`) {
+        return json(res, 401, { ok: false, error: "Unauthorized" });
+      }
+    }
+
+    try {
+      // --- Developer API v2 + OpenAPI + Legacy v1 ---
+      if (await developerApi.handle(req, res, { pathname, method: req.method, url, readJson, json })) {
+        return;
+      }
+
+      // --- Legacy AutoFlow v1 Status & Echo ---
+      if (pathname === "/api/status" && req.method === "GET") {
+        return json(res, 200, { success: true, ok: true, message: "OK", version: appVersion.version, port: appVersion.inforApp.port });
+      }
+      if (pathname === "/api/test/echo" && ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+        const body = req.method === "GET" ? null : await readJson(req);
+        return json(res, 200, { ok: true, method: req.method, body });
+      }
+
+      // --- Engine Health ---
+      if (pathname === "/api/health" && req.method === "GET") {
+        const info = typeof client.health === "function" ? await client.health() : { ok: true, engine: "local-chrome" };
+        return json(res, 200, { connected: true, engine: info, version: appVersion.version });
+      }
+
+      // --- FoxProfile engine (optional) ---
+      if (pathname === "/api/foxprofile/status" && req.method === "GET") {
+        if (typeof client.foxStatus !== "function") return json(res, 200, { enabled: false, connected: false });
+        return json(res, 200, await client.foxStatus());
+      }
+      if (pathname === "/api/foxprofile/sync" && req.method === "POST") {
+        if (typeof client.syncFromFoxProfile !== "function") return json(res, 400, { ok: false, error: "Engine router không hỗ trợ FoxProfile" });
+        const result = await client.syncFromFoxProfile();
+        for (const name of result.imported) {
+          developerApi.meta?.setMeta?.(name, { createdAt: new Date().toISOString() });
+        }
+        return json(res, 200, { ok: true, ...result });
+      }
+
+      // --- Settings ---
+      if (pathname === "/api/settings") {
+        if (req.method === "GET") return json(res, 200, settings.get());
+        if (req.method === "PUT") {
+          const updated = settings.update(await readJson(req));
+          runner.concurrency = updated.concurrency;
+          if (typeof client.configureFromSettings === "function") client.configureFromSettings(settings.raw());
+          return json(res, 200, updated);
+        }
+      }
+
+      // --- Legacy AutoFlow v1 /api/browser/* ---
+      if (pathname === "/api/browser/launch" && req.method === "POST") {
+        return json(res, 200, await browserAdapter.launchBrowser(await readJson(req)));
+      }
+      if (pathname === "/api/browser/close" && req.method === "POST") {
+        return json(res, 200, await browserAdapter.closeBrowser(await readJson(req)));
+      }
+      if (pathname === "/api/browser/status" && req.method === "GET") {
+        return json(res, 200, browserAdapter.status({ profile: url.searchParams.get("profile") || "default" }));
+      }
+      if (pathname === "/api/browser/context" && req.method === "POST") {
+        const { contextId = "default", ...opts } = await readJson(req);
+        return json(res, 200, await browserAdapter.createContext(contextId, opts));
+      }
+      if (pathname === "/api/browser/page" && req.method === "POST") {
+        const { pageId, contextId = "default", profile } = await readJson(req);
+        return json(res, 200, await browserAdapter.newPage(pageId, contextId, { profile }));
+      }
+      if (pathname === "/api/browser/navigate" && req.method === "POST") {
+        const { pageId, url: targetUrl, profile } = await readJson(req);
+        if (!targetUrl) return json(res, 400, { ok: false, error: "Thiếu url" });
+        return json(res, 200, await browserAdapter.navigate(pageId, targetUrl, { profile }));
+      }
+      if (pathname === "/api/browser/click" && req.method === "POST") {
+        const { pageId, xpath, selector, index, ...opts } = await readJson(req);
+        const target = xpath != null ? xpath : selector;
+        if (!target) return json(res, 400, { ok: false, error: "Thiếu xpath/selector" });
+        if (xpath != null) opts.xpath = true;
+        if (index != null) opts.index = index;
+        return json(res, 200, await browserAdapter.click(pageId, target, opts));
+      }
+      if (pathname === "/api/browser/type" && req.method === "POST") {
+        const { pageId, xpath, selector, text, index, ...opts } = await readJson(req);
+        const target = xpath != null ? xpath : selector;
+        if (!target || text === undefined) return json(res, 400, { ok: false, error: "Thiếu xpath/selector hoặc text" });
+        if (xpath != null) opts.xpath = true;
+        if (index != null) opts.index = index;
+        return json(res, 200, await browserAdapter.type(pageId, target, String(text), opts));
+      }
+      if (pathname === "/api/browser/scroll" && req.method === "POST") {
+        const { pageId, xpath, index, profile } = await readJson(req);
+        if (!xpath) return json(res, 400, { ok: false, error: "Thiếu xpath" });
+        return json(res, 200, await browserAdapter.scrollIntoView(pageId, xpath, index ?? 0, { profile }));
+      }
+      if (pathname === "/api/browser/screenshot" && req.method === "POST") {
+        const { pageId, fullPage, profile } = await readJson(req);
+        return json(res, 200, await browserAdapter.screenshot(pageId, { fullPage, profile }));
+      }
+      if (pathname === "/api/browser/content" && req.method === "POST") {
+        const { pageId, profile } = await readJson(req);
+        return json(res, 200, await browserAdapter.getContent(pageId, { profile }));
+      }
+      if (pathname === "/api/browser/elements" && req.method === "POST") {
+        const { pageId, xpath, type, profile } = await readJson(req);
+        return json(res, 200, await browserAdapter.getElements(pageId, { xpath, type, profile }));
+      }
+      if (pathname === "/api/browser/element-html" && req.method === "POST") {
+        const { pageId, xpath, index, inner, profile } = await readJson(req);
+        if (!xpath) return json(res, 400, { ok: false, error: "Thiếu xpath" });
+        return json(res, 200, await browserAdapter.getElementHtml(pageId, xpath, index, { inner: inner === true, profile }));
+      }
+      if (pathname === "/api/browser/click-index" && req.method === "POST") {
+        const { pageId, xpath, index, ...opts } = await readJson(req);
+        if (xpath === undefined || index === undefined) return json(res, 400, { ok: false, error: "Thiếu xpath hoặc index" });
+        return json(res, 200, await browserAdapter.clickByIndex(pageId, xpath, index, opts));
+      }
+      if (pathname === "/api/browser/page/close" && req.method === "POST") {
+        const { pageId, profile } = await readJson(req);
+        if (!pageId) return json(res, 400, { ok: false, error: "Thiếu pageId" });
+        return json(res, 200, await browserAdapter.closePage(pageId, { profile }));
+      }
+      if (pathname === "/api/browser/pages" && req.method === "GET") {
+        return json(res, 200, browserAdapter.listPages({ profile: url.searchParams.get("profile") || "default" }));
+      }
+
+      // --- Legacy AutoFlow v1 /api/flow/run ---
+      if (pathname === "/api/flow/run" && req.method === "POST") {
+        const { flowName, flowId, params = {}, profile = "default" } = await readJson(req);
+        const flow = (flowId && store.get(flowId)) || (flowName && store.all().find((f) => f.name === flowName));
+        if (!flow) return json(res, 404, { ok: false, error: "Không tìm thấy flow" });
+        const run = runner.start(flow, profile, { variables: params });
+        return json(res, 202, { ok: true, run });
+      }
+
+      // --- Profiles ---
+      if (pathname === "/api/profiles" && req.method === "GET") {
+        const data = await client.profiles();
+        const profiles = Array.isArray(data?.profiles) ? data.profiles : (Array.isArray(data) ? data : []);
+        const enriched = profiles.map((profile) => {
+          const meta = developerApi.meta?.getMeta?.(profile.name) || {};
+          const socialEnabled = normalizeSocialEnabled(meta.socialEnabled);
+          const bundle = socialEnabled ? (developerApi.meta?.getSocialBundle?.(profile.name) || null) : null;
+          return {
+            ...profile,
+            createdAt: meta.createdAt || profile.created_at || null,
+            socialEnabled,
+            socialCommon: bundle?.common || null,
+            socialAccounts: bundle?.accounts || null
+          };
+        });
+        return json(res, 200, { ...data, profiles: enriched, total: enriched.length });
+      }
+      if (pathname === "/api/profiles" && req.method === "POST") {
+        const body = await readJson(req);
+        const socialEnabled = normalizeSocialEnabled(body.socialEnabled !== undefined ? body.socialEnabled : body.social_enabled);
+        const { socialEnabled: _se, social_enabled: _se2, ...createBody } = body;
+        const created = await client.createProfile(createBody);
+        const name = created?.name || body.name;
+        if (name && developerApi.meta?.setMeta) {
+          developerApi.meta.setMeta(name, { createdAt: created.created_at || new Date().toISOString(), socialEnabled });
+        }
+        return json(res, 201, { ...created, createdAt: created.created_at || new Date().toISOString(), socialEnabled });
+      }
+      const profileMatch = pathname.match(/^\/api\/profiles\/([^/]+)$/);
+      if (profileMatch) {
+        const name = decodeURIComponent(profileMatch[1]);
+        if (req.method === "GET") {
+          const profile = await client.getProfile(name);
+          const meta = developerApi.meta?.getMeta?.(name) || {};
+          return json(res, 200, { ...profile, socialEnabled: normalizeSocialEnabled(meta.socialEnabled) });
+        }
+        if (req.method === "PATCH") {
+          const body = await readJson(req);
+          const hasSocialFlag = body.socialEnabled !== undefined || body.social_enabled !== undefined;
+          const socialEnabled = hasSocialFlag ? normalizeSocialEnabled(body.socialEnabled !== undefined ? body.socialEnabled : body.social_enabled) : undefined;
+          const { socialEnabled: _se, social_enabled: _se2, ...patchBody } = body;
+          const updated = Object.keys(patchBody).length ? await client.updateProfile(name, patchBody) : await client.getProfile(name);
+          if (hasSocialFlag && developerApi.meta?.setSocialEnabled) developerApi.meta.setSocialEnabled(updated.name || name, socialEnabled);
+          const meta = developerApi.meta?.getMeta?.(updated.name || name) || {};
+          return json(res, 200, { ...updated, socialEnabled: normalizeSocialEnabled(hasSocialFlag ? socialEnabled : meta.socialEnabled) });
+        }
+        if (req.method === "DELETE") {
+          runner.cancelByProfile(name);
+          const result = await client.deleteProfile(name);
+          developerApi.meta?.deleteMeta?.(name);
+          return json(res, 200, result);
+        }
+      }
+
+      // --- Social accounts per profile ---
+      const profileSocial = pathname.match(/^\/api\/profiles\/([^/]+)\/social-accounts(?:\/([^/]+))?$/);
+      if (profileSocial) {
+        const name = decodeURIComponent(profileSocial[1]);
+        const typePart = profileSocial[2] ? decodeURIComponent(profileSocial[2]) : null;
+        const meta = developerApi.meta;
+        if (!meta.isSocialEnabled(name)) return json(res, 403, { error: "Profile không bật Social — bật trong Sửa profile" });
+        if (!typePart) {
+          if (req.method === "GET") {
+            const { common, accounts } = meta.getSocialBundle(name);
+            return json(res, 200, { profile: name, common, accounts, list: Object.values(accounts), types: SOCIAL_TYPES, statuses: SOCIAL_STATUSES });
+          }
+          if (req.method === "PUT") {
+            const body = await readJson(req);
+            const saved = meta.setSocialBundle(name, { common: body.common ?? body.socialCommon, accounts: body.accounts || body.socialAccounts || body.social });
+            return json(res, 200, { profile: name, common: saved.common, accounts: saved.accounts, list: Object.values(saved.accounts) });
+          }
+          if (req.method === "PATCH") {
+            const body = await readJson(req);
+            const current = meta.getSocialBundle(name);
+            let nextCommon = current.common;
+            if (body.common !== undefined || body.socialCommon !== undefined) {
+              nextCommon = normalizeCommon({ ...current.common, ...(body.common || body.socialCommon || {}) });
+            }
+            let nextAccounts = current.accounts;
+            const incoming = body.accounts || body.socialAccounts || body.social;
+            if (incoming !== undefined) {
+              const provided = new Set();
+              if (Array.isArray(incoming)) incoming.forEach((item) => { const tid = normalizeType(item?.type || item?.platform); if (tid) provided.add(tid); });
+              else if (incoming && typeof incoming === "object") Object.keys(incoming).forEach((k) => { const tid = normalizeType(k); if (tid) provided.add(tid); });
+              const patchMap = normalizeSocialAccounts(incoming);
+              nextAccounts = { ...current.accounts };
+              for (const tid of provided) nextAccounts[tid] = normalizeAccount(tid, { ...current.accounts[tid], ...patchMap[tid] });
+            }
+            const saved = meta.setSocialBundle(name, { common: nextCommon, accounts: nextAccounts });
+            return json(res, 200, { profile: name, common: saved.common, accounts: saved.accounts, list: Object.values(saved.accounts) });
+          }
+          return json(res, 405, { error: "Method không hỗ trợ" });
+        }
+        if (typePart === "common") {
+          if (req.method === "GET") return json(res, 200, meta.getSocialCommon(name));
+          if (req.method === "PUT") return json(res, 200, meta.setSocialCommon(name, normalizeCommon(await readJson(req))));
+          if (req.method === "PATCH") return json(res, 200, meta.setSocialCommon(name, { ...meta.getSocialCommon(name), ...(await readJson(req)) }));
+          return json(res, 405, { error: "Method không hỗ trợ" });
+        }
+        const tid = normalizeType(typePart);
+        if (!tid) return json(res, 400, { error: `Loại tài khoản không hợp lệ: ${typePart}` });
+        if (req.method === "GET") {
+          const { common, accounts } = meta.getSocialBundle(name);
+          return json(res, 200, { account: accounts[tid], common, merged: mergeAccountForContext(common, accounts[tid]) });
+        }
+        if (req.method === "PUT") return json(res, 200, meta.patchSocialAccount(name, tid, normalizeAccount(tid, { ...(await readJson(req)), type: tid })));
+        if (req.method === "PATCH") return json(res, 200, meta.patchSocialAccount(name, tid, await readJson(req)));
+        return json(res, 405, { error: "Method không hỗ trợ" });
+      }
+
+      // --- Profile Actions (launch / stop / fingerprint / cookies / page) ---
+      const ipCheckMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/ip-check$/);
+      if (ipCheckMatch && req.method === "GET") {
+        return json(res, 200, await client.ipCheck(decodeURIComponent(ipCheckMatch[1])));
+      }
+      const profileAction = pathname.match(/^\/api\/profiles\/([^/]+)\/(launch|stop|fingerprint|cookies)$/);
+      if (profileAction) {
+        const name = decodeURIComponent(profileAction[1]);
+        const action = profileAction[2];
+        if (action === "launch" && req.method === "POST") return json(res, 200, await client.launch(name));
+        if (action === "stop" && req.method === "POST") {
+          const cancelledRuns = runner.cancelByProfile(name);
+          const result = await client.stop(name);
+          return json(res, 200, { ...result, cancelledRuns });
+        }
+        if (action === "fingerprint" && req.method === "GET") return json(res, 200, await client.fingerprint(name));
+        if (action === "fingerprint" && req.method === "DELETE") return json(res, 200, await client.regenerateFingerprint(name));
+        if (action === "cookies" && req.method === "GET") {
+          const format = url.searchParams.get("format") || "json";
+          const data = await client.exportCookies(name, format);
+          return json(res, 200, typeof data === "string" ? { content: data } : data);
+        }
+        if (action === "cookies" && req.method === "POST") {
+          const body = await readJson(req);
+          return json(res, 200, await client.importCookies(name, body.content || ""));
+        }
+      }
+      const profilePage = pathname.match(/^\/api\/profiles\/([^/]+)\/page(\/.*)$/);
+      if (profilePage) {
+        const name = decodeURIComponent(profilePage[1]);
+        const subRoute = `${profilePage[2]}${url.search}`;
+        const body = ["POST", "PUT", "PATCH"].includes(req.method) ? await readJson(req) : undefined;
+        return json(res, 200, await client.page(name, req.method, subRoute, body));
+      }
+      const shotMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/screenshot$/);
+      if (shotMatch && req.method === "GET") {
+        const response = await client.screenshot(decodeURIComponent(shotMatch[1]));
+        const bytes = Buffer.from(await response.arrayBuffer());
+        res.writeHead(200, { "Content-Type": "image/png", "Content-Length": bytes.length, "Cache-Control": "no-store" });
+        return res.end(bytes);
+      }
+
+      if (pathname === "/api/profiles/bulk" && req.method === "POST") {
+        const body = await readJson(req);
+        const names = Array.isArray(body.names) ? body.names : [];
+        const action = body.action;
+        const results = [];
+        for (const name of names) {
+          try {
+            if (action === "launch") results.push({ name, result: await client.launch(name) });
+            else if (action === "stop") {
+              const cancelledRuns = runner.cancelByProfile(name);
+              results.push({ name, result: { ...(await client.stop(name)), cancelledRuns } });
+            } else if (action === "delete") {
+              runner.cancelByProfile(name);
+              results.push({ name, result: await client.deleteProfile(name) });
+            } else throw new Error("action không hợp lệ");
+          } catch (error) {
+            results.push({ name, error: error.message });
+          }
+        }
+        return json(res, 200, { results });
+      }
+
+      // --- Proxies ---
+      if (pathname === "/api/proxies") {
+        if (req.method === "GET") return json(res, 200, { proxies: proxies.all() });
+        if (req.method === "POST") return json(res, 201, proxies.put(await readJson(req)));
+      }
+      const proxyMatch = pathname.match(/^\/api\/proxies\/([a-zA-Z0-9-]+)$/);
+      if (proxyMatch) {
+        const id = proxyMatch[1];
+        if (req.method === "PUT") {
+          const result = proxies.put(await readJson(req), id);
+          return result ? json(res, 200, result) : json(res, 404, { error: "Không tìm thấy proxy" });
+        }
+        if (req.method === "DELETE") return json(res, proxies.delete(id) ? 200 : 404, { success: true });
+      }
+      if (pathname === "/api/proxies/check" && req.method === "POST") {
+        const body = await readJson(req);
+        const value = body.value || body.proxy;
+        const check = await client.checkProxy(value);
+        let geo = null;
+        if (check.ok) {
+          geo = { ip: check.ip, country: check.country, country_code: check.country_code, city: check.city, timezone: check.timezone, isp: check.isp };
+        }
+        if (body.id) {
+          const current = proxies.all().find((item) => item.id === body.id);
+          if (current) proxies.put({ ...current, lastCheck: { at: new Date().toISOString(), check, geo } }, body.id);
+        }
+        return json(res, 200, { check, geo });
+      }
+
+      // --- Files ---
+      if (pathname === "/api/files" && req.method === "GET") {
+        return json(res, 200, listUnderRoot(filesRoot, url.searchParams.get("path") || ""));
+      }
+
+      // --- Flows ---
+      if (pathname === "/api/flows") {
+        if (req.method === "GET") return json(res, 200, { flows: store.all() });
+        if (req.method === "POST") return json(res, 201, store.put(await readJson(req)));
+      }
+      if (pathname === "/api/flows/import" && req.method === "POST") {
+        const body = await readJson(req);
+        const wrapped = body && typeof body === "object" && !Array.isArray(body) && body.payload !== undefined;
+        const source = wrapped ? body.payload : body;
+        const rename = wrapped && typeof body.name === "string" ? body.name : (typeof body?.as === "string" ? body.as : undefined);
+        let draft;
+        try { draft = parseFlowImport(source, { name: rename }); } catch (error) {
+          return json(res, 400, { error: error.message });
+        }
+        draft.name = uniqueFlowName(store.all().map((flow) => flow.name), draft.name);
+        return json(res, 201, store.put(draft));
+      }
+      const exportMatch = pathname.match(/^\/api\/flows\/([a-zA-Z0-9_-]+)\/export$/);
+      if (exportMatch && req.method === "GET") {
+        const flow = store.get(exportMatch[1]);
+        return flow ? json(res, 200, exportFlowPackage(flow)) : json(res, 404, { error: "Không tìm thấy flow" });
+      }
+      const flowMatch = pathname.match(/^\/api\/flows\/([a-zA-Z0-9_-]+)$/);
+      if (flowMatch) {
+        const id = flowMatch[1];
+        if (req.method === "GET") return store.get(id) ? json(res, 200, store.get(id)) : json(res, 404, { error: "Không tìm thấy flow" });
+        if (req.method === "PUT") {
+          const result = store.put(await readJson(req), id);
+          return result ? json(res, 200, result) : json(res, 404, { error: "Không tìm thấy flow" });
+        }
+        if (req.method === "DELETE") return json(res, store.delete(id) ? 200 : 404, { success: true });
+      }
+      const runFlowMatch = pathname.match(/^\/api\/flows\/([a-zA-Z0-9_-]+)\/run$/);
+      if (runFlowMatch && req.method === "POST") {
+        const flow = store.get(runFlowMatch[1]);
+        if (!flow) return json(res, 404, { error: "Không tìm thấy flow" });
+        const body = await readJson(req);
+        const closeProfileAfter = body.closeProfileAfter === true;
+        if (Array.isArray(body.profiles) && body.profiles.length) {
+          assertFlowSocialReady(flow, body.profiles, developerApi.meta);
+          const batchDelayMs = body.batchDelayMs != null ? Number(body.batchDelayMs) : (body.batchDelaySeconds != null ? Number(body.batchDelaySeconds) * 1000 : 0);
+          return json(res, 202, runner.startBatch(flow, body.profiles, { concurrency: body.concurrency, batchDelayMs, closeProfileAfter, variables: body.variables || {} }));
+        }
+        assertFlowSocialReady(flow, [body.profile], developerApi.meta);
+        return json(res, 202, runner.start(flow, body.profile, { variables: body.variables || {}, closeProfileAfter }));
+      }
+      const debugStep = pathname.match(/^\/api\/flows\/([a-zA-Z0-9_-]+)\/debug\/step$/);
+      if (debugStep && req.method === "POST") {
+        const flow = store.get(debugStep[1]);
+        if (!flow) return json(res, 404, { error: "Không tìm thấy flow" });
+        const body = await readJson(req);
+        return json(res, 200, await runner.debugStep(flow, body.profile, body.stepId, { variables: body.variables || {} }));
+      }
+
+      // --- Runs / Batches / Logs ---
+      if (pathname === "/api/runs" && req.method === "GET") return json(res, 200, { runs: runner.list() });
+      const runMatch = pathname.match(/^\/api\/runs\/([a-zA-Z0-9-]+)$/);
+      if (runMatch && req.method === "GET") {
+        const found = runner.get(runMatch[1]) || logs.get(runMatch[1]);
+        return found ? json(res, 200, found) : json(res, 404, { error: "Không tìm thấy lần chạy" });
+      }
+      const cancelMatch = pathname.match(/^\/api\/runs\/([a-zA-Z0-9-]+)\/cancel$/);
+      if (cancelMatch && req.method === "POST") return json(res, runner.cancel(cancelMatch[1]) ? 200 : 409, { success: true });
+      const resumeMatch = pathname.match(/^\/api\/runs\/([a-zA-Z0-9-]+)\/(resume|step)$/);
+      if (resumeMatch && req.method === "POST") return json(res, runner.resume(resumeMatch[1], { step: resumeMatch[2] === "step" }) ? 200 : 409, { success: true });
+      if (pathname === "/api/batches" && req.method === "GET") return json(res, 200, { batches: runner.listBatches() });
+      const batchMatch = pathname.match(/^\/api\/batches\/([a-zA-Z0-9-]+)$/);
+      if (batchMatch && req.method === "GET") return runner.getBatch(batchMatch[1]) ? json(res, 200, runner.getBatch(batchMatch[1])) : json(res, 404, { error: "Không tìm thấy batch" });
+      const batchCancel = pathname.match(/^\/api\/batches\/([a-zA-Z0-9-]+)\/cancel$/);
+      if (batchCancel && req.method === "POST") return json(res, runner.cancelBatch(batchCancel[1]) ? 200 : 409, { success: true });
+
+      if (pathname === "/api/logs" && req.method === "GET") return json(res, 200, { runs: logs.all() });
+      if (pathname === "/api/logs" && req.method === "DELETE") { logs.clear(); return json(res, 200, { success: true }); }
+
+      // --- Storage ---
+      if (pathname === "/api/storage") {
+        if (req.method === "GET") return json(res, 200, { tables: storage.all() });
+        if (req.method === "POST") return json(res, 201, storage.put(await readJson(req)));
+      }
+      const tableMatch = pathname.match(/^\/api\/storage\/([a-zA-Z0-9-]+)$/);
+      if (tableMatch) {
+        const id = tableMatch[1];
+        if (req.method === "GET") return storage.get(id) ? json(res, 200, storage.get(id)) : json(res, 404, { error: "Không tìm thấy bảng" });
+        if (req.method === "PUT") {
+          const result = storage.put(await readJson(req), id);
+          return result ? json(res, 200, result) : json(res, 404, { error: "Không tìm thấy bảng" });
+        }
+        if (req.method === "DELETE") return json(res, storage.delete(id) ? 200 : 404, { success: true });
+      }
+
+      // --- Schedules ---
+      if (pathname === "/api/schedules") {
+        if (req.method === "GET") return json(res, 200, { schedules: schedules.all() });
+        if (req.method === "POST") {
+          const body = await readJson(req);
+          const flow = store.get(body.flowId);
+          if (!flow) return json(res, 400, { error: "Không tìm thấy flow cho lịch" });
+          if (body.enabled !== false) assertFlowSocialReady(flow, body.profiles, developerApi.meta);
+          return json(res, 201, schedules.put(body));
+        }
+      }
+      const scheduleMatch = pathname.match(/^\/api\/schedules\/([a-zA-Z0-9-]+)$/);
+      if (scheduleMatch) {
+        const id = scheduleMatch[1];
+        if (req.method === "PUT") {
+          const body = await readJson(req);
+          const flow = store.get(body.flowId);
+          if (!flow) return json(res, 400, { error: "Không tìm thấy flow cho lịch" });
+          if (body.enabled !== false) assertFlowSocialReady(flow, body.profiles, developerApi.meta);
+          const result = schedules.put(body, id);
+          return result ? json(res, 200, result) : json(res, 404, { error: "Không tìm thấy lịch" });
+        }
+        if (req.method === "DELETE") return json(res, schedules.delete(id) ? 200 : 404, { success: true });
+      }
+      const scheduleRun = pathname.match(/^\/api\/schedules\/([a-zA-Z0-9-]+)\/run$/);
+      if (scheduleRun && req.method === "POST") return json(res, 202, scheduler.runNow(scheduleRun[1]));
+      const scheduleHistory = pathname.match(/^\/api\/schedules\/([a-zA-Z0-9-]+)\/history$/);
+      if (scheduleHistory && req.method === "GET") {
+        const data = scheduler.history(scheduleHistory[1], { limit: Number(url.searchParams.get("limit") || 50) });
+        return data ? json(res, 200, data) : json(res, 404, { error: "Không tìm thấy lịch" });
+      }
+
+      // --- Extensions ---
+      if (pathname === "/api/extensions") {
+        if (req.method === "GET") return json(res, 200, { extensions: extensions.all(), assignments: extensions.assignments() });
+        if (req.method === "POST") return json(res, 201, extensions.put(await readJson(req)));
+      }
+      if (pathname === "/api/extensions/assign" && req.method === "POST") {
+        const body = await readJson(req);
+        return json(res, 200, extensions.assign(body.profile, body.extensionIds || []));
+      }
+      const extProfile = pathname.match(/^\/api\/extensions\/profile\/([^/]+)$/);
+      if (extProfile && req.method === "GET") return json(res, 200, extensions.forProfile(decodeURIComponent(extProfile[1])));
+      const extMatch = pathname.match(/^\/api\/extensions\/([a-zA-Z0-9-]+)$/);
+      if (extMatch) {
+        if (req.method === "PUT") {
+          const result = extensions.put(await readJson(req), extMatch[1]);
+          return result ? json(res, 200, result) : json(res, 404, { error: "Không tìm thấy extension" });
+        }
+        if (req.method === "DELETE") return json(res, extensions.delete(extMatch[1]) ? 200 : 404, { success: true });
+      }
+
+      // --- Recording ---
+      if (pathname === "/api/recording/snapshot" && req.method === "POST") {
+        const body = await readJson(req);
+        if (!body.profile) throw Object.assign(new Error("Chọn profile"), { status: 400 });
+        const snap = await client.page(body.profile, "GET", "/snapshot", undefined);
+        let pageInfo = null;
+        try {
+          pageInfo = await client.page(body.profile, "POST", "/evaluate", { script: "({ url: location.href, title: document.title })" });
+        } catch {}
+        return json(res, 200, { snapshot: snap, page: pageInfo?.result || pageInfo, candidates: parseSnapshotCandidates(snap) });
+      }
+      if (pathname === "/api/recording/suggest" && req.method === "POST") {
+        return json(res, 200, { steps: suggestSteps(await readJson(req)) });
+      }
+      if (pathname === "/api/recording/start" && req.method === "POST") {
+        const body = await readJson(req);
+        if (!body.profile) throw Object.assign(new Error("Chọn profile"), { status: 400 });
+        const installed = await client.page(body.profile, "POST", "/evaluate", { script: recorderInstallScript() });
+        const info = installed?.result || installed || {};
+        recordingSessions.set(body.profile, { profile: body.profile, events: [], lastUrl: info.url || null, startedAt: new Date().toISOString() });
+        return json(res, 200, { active: true, profile: body.profile, page: info, events: [], steps: [] });
+      }
+      if (pathname === "/api/recording/events" && req.method === "POST") {
+        const body = await readJson(req);
+        const session = recordingSessions.get(body.profile);
+        if (!session) return json(res, 409, { error: "Recorder chưa được bắt đầu" });
+        let drained = await client.page(body.profile, "POST", "/evaluate", { script: recorderDrainScript() });
+        drained = drained?.result || drained || {};
+        if (drained.url && session.lastUrl && drained.url !== session.lastUrl) {
+          session.events.push({ action: "navigate", url: drained.url, at: new Date().toISOString() });
+        }
+        session.lastUrl = drained.url || session.lastUrl;
+        session.events.push(...(Array.isArray(drained.events) ? drained.events : []));
+        if (!drained.active) {
+          await client.page(body.profile, "POST", "/evaluate", { script: recorderInstallScript() });
+        }
+        return json(res, 200, { active: true, profile: body.profile, page: drained, events: session.events, steps: recordedEventsToSteps(session.events) });
+      }
+      if (pathname === "/api/recording/stop" && req.method === "POST") {
+        const body = await readJson(req);
+        const session = recordingSessions.get(body.profile);
+        if (!session) return json(res, 409, { error: "Recorder chưa được bắt đầu" });
+        let drained = await client.page(body.profile, "POST", "/evaluate", { script: recorderDrainScript({ stop: true }) });
+        drained = drained?.result || drained || {};
+        session.events.push(...(Array.isArray(drained.events) ? drained.events : []));
+        recordingSessions.delete(body.profile);
+        return json(res, 200, { active: false, profile: body.profile, events: session.events, steps: recordedEventsToSteps(session.events) });
+      }
+
+      // --- Static Web SPA ---
+      if (req.method === "GET" || req.method === "HEAD") {
+        if (pathname.includes("..")) return json(res, 400, { error: "Đường dẫn không hợp lệ" });
+        const staticPath = pathname === "/" ? "/index.html" : pathname;
+        const file = path.resolve(publicDir, `.${staticPath}`);
+        if (file.startsWith(`${publicDir}${path.sep}`) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+          return sendFile(res, file, req.method);
+        }
+        if (!pathname.startsWith("/api/") && fs.existsSync(path.join(publicDir, "index.html"))) {
+          return sendFile(res, path.join(publicDir, "index.html"), req.method);
+        }
+      }
+
+      return json(res, 404, { error: "Không tìm thấy" });
+    } catch (error) {
+      const status = error.status >= 400 && error.status < 600 ? error.status
+        : /không hợp lệ|không được|phải|tối đa|chưa có|Chọn profile|đang chạy|bị trùng|danh sách|Hết thời gian|bắt buộc|Cần ít nhất|nhãn|Social|block/i.test(error.message) ? 400 : 500;
+      const payload = { ok: false, error: error.message };
+      if (error.code) payload.code = error.code;
+      if (Array.isArray(error.issues)) payload.issues = error.issues;
+      return json(res, status, payload);
+    }
+  });
+
+  server.autoflow = ctx;
+  return server;
+}
+
+function runServer(options = {}) {
+  const port = Number(options.port || appVersion.inforApp.port) || 3750;
+  const host = options.host || appVersion.inforApp.host || "127.0.0.1";
+  const server = createServer(options);
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      const addr = server.address();
+      const actualPort = typeof addr === "object" && addr ? addr.port : port;
+      console.log(`[AutoFlow] Server listening on http://${host}:${actualPort}`);
+      resolve({ port: actualPort, host, server, ctx: server.autoflow });
+    });
+  });
+}
+
+module.exports = { createServer, createAppContext, runServer };
