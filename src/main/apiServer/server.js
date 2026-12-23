@@ -32,7 +32,11 @@ const {
   assertFlowSocialReady
 } = require("../../core/social-accounts");
 const { LocalBrowserEngine } = require("../../engine/local-browser-engine");
-const { EngineRouter } = require("../../engine/engine-router");
+const { CrawlerStore, CrawlerEngine, exportCrawlerItems } = require("../../core/crawler");
+const { Notifier } = require("../../core/notifier");
+const { buildAnalyticsSummary } = require("../../core/analytics");
+const { startPicker, pollPicker, stopPicker } = require("../../core/picker");
+const { listTemplates, getTemplate } = require("../../core/templates");
 
 const projectRoot = path.resolve(__dirname, "../../..");
 const publicDir = path.join(projectRoot, "public");
@@ -98,7 +102,7 @@ function createAppContext(options = {}) {
   const filesRoot = options.filesRoot || path.join(dataDir, "files");
   fs.mkdirSync(filesRoot, { recursive: true });
 
-  const local = options.localEngine || new LocalBrowserEngine({
+  const client = options.client || new LocalBrowserEngine({
     db,
     dataDir,
     extensionStore: extensions,
@@ -106,12 +110,10 @@ function createAppContext(options = {}) {
     connector: options.connector,
     geoLookup: options.geoLookup
   });
-  const client = options.client || new EngineRouter({ local, settingsStore: settings });
   if (typeof client.ensureDefaultProfile === "function") {
     client.ensureDefaultProfile();
   }
-  // Browser Live + legacy /api/browser/* drive Local Chrome sessions directly
-  browserAdapter.bindEngine(local);
+  browserAdapter.bindEngine(client);
 
   const runner = options.runner || new FlowRunner(client, {
     logStore: logs,
@@ -125,14 +127,28 @@ function createAppContext(options = {}) {
   runner.setFlowResolver((id) => store.get(id));
 
   const scheduler = options.scheduler || new Scheduler({ scheduleStore: schedules, flowStore: store, runner });
+  const notifier = options.notifier || new Notifier(settings);
+  const crawlerStore = options.crawlerStore || new CrawlerStore(db);
+  const crawlerEngine = options.crawlerEngine || new CrawlerEngine({
+    client,
+    crawlerStore,
+    storageStore: storage,
+    onRunFinished: (run) => notifier.notifyCrawlerFinished(run)
+  });
+  if (typeof runner.setRunFinishedListener === "function") {
+    runner.setRunFinishedListener((run) => notifier.notifyRunFinished(run));
+  }
+  if (typeof client.setCrashListener === "function") {
+    client.setCrashListener((event) => notifier.notifyCrash(event));
+  }
   return {
-    dataDir, db, filesRoot, settings, client, local, store, proxies, storage, logs, schedules, extensions, runner, scheduler
+    dataDir, db, filesRoot, settings, client, store, proxies, storage, logs, schedules, extensions, runner, scheduler, notifier, crawlerStore, crawlerEngine
   };
 }
 
 function createServer(options = {}) {
   const ctx = createAppContext(options);
-  const { settings, client, store, proxies, storage, logs, schedules, extensions, runner, scheduler, dataDir, db, filesRoot } = ctx;
+  const { settings, client, store, proxies, storage, logs, schedules, extensions, runner, scheduler, notifier, crawlerStore, crawlerEngine, dataDir, db, filesRoot } = ctx;
   if (options.autoScheduler !== false) scheduler.start();
   const developerApi = options.developerApi || createDeveloperApi({ client, store, runner, dataDir, db });
   const recordingSessions = new Map();
@@ -194,27 +210,12 @@ function createServer(options = {}) {
         return json(res, 200, { connected: true, engine: info, version: appVersion.version });
       }
 
-      // --- FoxProfile engine (optional) ---
-      if (pathname === "/api/foxprofile/status" && req.method === "GET") {
-        if (typeof client.foxStatus !== "function") return json(res, 200, { enabled: false, connected: false });
-        return json(res, 200, await client.foxStatus());
-      }
-      if (pathname === "/api/foxprofile/sync" && req.method === "POST") {
-        if (typeof client.syncFromFoxProfile !== "function") return json(res, 400, { ok: false, error: "Engine router không hỗ trợ FoxProfile" });
-        const result = await client.syncFromFoxProfile();
-        for (const name of result.imported) {
-          developerApi.meta?.setMeta?.(name, { createdAt: new Date().toISOString() });
-        }
-        return json(res, 200, { ok: true, ...result });
-      }
-
       // --- Settings ---
       if (pathname === "/api/settings") {
         if (req.method === "GET") return json(res, 200, settings.get());
         if (req.method === "PUT") {
           const updated = settings.update(await readJson(req));
           runner.concurrency = updated.concurrency;
-          if (typeof client.configureFromSettings === "function") client.configureFromSettings(settings.raw());
           return json(res, 200, updated);
         }
       }
@@ -303,6 +304,105 @@ function createServer(options = {}) {
         return json(res, 202, { ok: true, run });
       }
 
+      // --- Analytics & Notifications ---
+      if (pathname === "/api/analytics/summary" && req.method === "GET") {
+        return json(res, 200, buildAnalyticsSummary({ db, client, store, schedules, crawlerStore }));
+      }
+      if (pathname === "/api/notifications/test" && req.method === "POST") {
+        return json(res, 200, await notifier.sendTest());
+      }
+
+      // --- Visual Element Picker ---
+      if (pathname === "/api/picker/start" && req.method === "POST") {
+        const body = await readJson(req);
+        if (!body.profile) return json(res, 400, { error: "Thiếu profile" });
+        return json(res, 200, await startPicker(client, body.profile));
+      }
+      if (pathname === "/api/picker/result" && req.method === "GET") {
+        const profile = url.searchParams.get("profile");
+        if (!profile) return json(res, 400, { error: "Thiếu profile" });
+        return json(res, 200, await pollPicker(client, profile));
+      }
+      if (pathname === "/api/picker/stop" && req.method === "POST") {
+        const body = await readJson(req);
+        if (!body.profile) return json(res, 400, { error: "Thiếu profile" });
+        return json(res, 200, await stopPicker(client, body.profile));
+      }
+
+      // --- Workflow Templates & Direct Test Step ---
+      if (pathname === "/api/templates" && req.method === "GET") {
+        return json(res, 200, { templates: listTemplates() });
+      }
+      const tplUse = pathname.match(/^\/api\/templates\/([^/]+)\/use$/);
+      if (tplUse && req.method === "POST") {
+        const tpl = getTemplate(decodeURIComponent(tplUse[1]));
+        if (!tpl) return json(res, 404, { error: "Không tìm thấy mẫu workflow" });
+        const body = await readJson(req).catch(() => ({}));
+        const created = store.put({
+          name: body.name || tpl.name,
+          description: tpl.description,
+          variables: tpl.variables || {},
+          steps: tpl.steps,
+          edges: tpl.edges
+        });
+        return json(res, 201, created);
+      }
+      if (pathname === "/api/flows/test-step" && req.method === "POST") {
+        const body = await readJson(req);
+        const result = await runner.runStepDirect(body.profile, body.step, { variables: body.variables || {} });
+        return json(res, 200, result);
+      }
+
+      // --- Visual Crawler Studio ---
+      if (pathname === "/api/crawlers") {
+        if (req.method === "GET") return json(res, 200, { crawlers: crawlerStore.list() });
+        if (req.method === "POST") return json(res, 201, crawlerStore.save(await readJson(req)));
+      }
+      const crawlerRunMatch = pathname.match(/^\/api\/crawlers\/([^/]+)\/run$/);
+      if (crawlerRunMatch && req.method === "POST") {
+        return json(res, 202, crawlerEngine.start(decodeURIComponent(crawlerRunMatch[1])));
+      }
+      const crawlerMatch = pathname.match(/^\/api\/crawlers\/([^/]+)$/);
+      if (crawlerMatch) {
+        const id = decodeURIComponent(crawlerMatch[1]);
+        if (req.method === "GET") {
+          const item = crawlerStore.get(id);
+          return item ? json(res, 200, item) : json(res, 404, { error: "Không tìm thấy crawler" });
+        }
+        if (req.method === "PUT") {
+          const body = await readJson(req);
+          return json(res, 200, crawlerStore.save({ ...body, id }));
+        }
+        if (req.method === "DELETE") {
+          return crawlerStore.delete(id) ? json(res, 200, { ok: true }) : json(res, 404, { error: "Không tìm thấy crawler" });
+        }
+      }
+      if (pathname === "/api/crawler-runs" && req.method === "GET") {
+        return json(res, 200, { runs: crawlerStore.listRuns(Number(url.searchParams.get("limit")) || 50) });
+      }
+      const crawlerRunStop = pathname.match(/^\/api\/crawler-runs\/([^/]+)\/stop$/);
+      if (crawlerRunStop && req.method === "POST") {
+        return json(res, 200, { ok: crawlerEngine.stop(decodeURIComponent(crawlerRunStop[1])) });
+      }
+      const crawlerRunExport = pathname.match(/^\/api\/crawler-runs\/([^/]+)\/export$/);
+      if (crawlerRunExport && req.method === "GET") {
+        const run = crawlerStore.getRun(decodeURIComponent(crawlerRunExport[1]));
+        if (!run) return json(res, 404, { error: "Không tìm thấy lần chạy crawler" });
+        const fmt = url.searchParams.get("format") || "csv";
+        const file = exportCrawlerItems(run.items || [], fmt);
+        res.writeHead(200, {
+          "Content-Type": file.contentType,
+          "Content-Length": file.buffer.length,
+          "Content-Disposition": `attachment; filename="crawler-${run.id.slice(0, 8)}.${file.ext}"`
+        });
+        return res.end(file.buffer);
+      }
+      const crawlerRunGet = pathname.match(/^\/api\/crawler-runs\/([^/]+)$/);
+      if (crawlerRunGet && req.method === "GET") {
+        const run = crawlerStore.getRun(decodeURIComponent(crawlerRunGet[1]));
+        return run ? json(res, 200, run) : json(res, 404, { error: "Không tìm thấy lần chạy crawler" });
+      }
+
       // --- Profiles ---
       if (pathname === "/api/profiles" && req.method === "GET") {
         const data = await client.profiles();
@@ -331,6 +431,97 @@ function createServer(options = {}) {
           developerApi.meta.setMeta(name, { createdAt: created.created_at || new Date().toISOString(), socialEnabled });
         }
         return json(res, 201, { ...created, createdAt: created.created_at || new Date().toISOString(), socialEnabled });
+      }
+      if (pathname === "/api/profiles/tile" && req.method === "POST") {
+        const body = await readJson(req).catch(() => ({}));
+        return json(res, 200, await client.tileWindows(body || {}));
+      }
+      if (pathname === "/api/profiles/export" && req.method === "GET") {
+        const data = await client.profiles();
+        const list = (data.profiles || []).map((p) => ({
+          name: p.name, proxy: p.proxy || "", os_type: p.os_type || "windows",
+          timezone: p.timezone || "", locale: p.locale || "", tags: p.tags || [],
+          headless: Boolean(p.headless), turnstile: Boolean(p.turnstile)
+        }));
+        return json(res, 200, { profiles: list, total: list.length });
+      }
+      if (pathname === "/api/profiles/import" && req.method === "POST") {
+        const body = await readJson(req);
+        const items = Array.isArray(body.profiles) ? body.profiles : [];
+        const created = [];
+        const skipped = [];
+        for (const item of items) {
+          try {
+            const p = await client.createProfile(item);
+            created.push(p.name);
+          } catch (err) {
+            skipped.push({ name: item?.name || "", error: err.message });
+          }
+        }
+        return json(res, 200, { ok: true, created, skipped });
+      }
+      if (pathname === "/api/profiles/bulk-assign-proxy" && req.method === "POST") {
+        const body = await readJson(req);
+        const names = Array.isArray(body.profiles) ? body.profiles : [];
+        if (!names.length) return json(res, 400, { error: "Chọn ít nhất một profile" });
+        const pool = proxies.all().map((p) => p.value).filter(Boolean);
+        if (!pool.length) return json(res, 400, { error: "Kho Proxies đang trống — hãy thêm proxy trước" });
+        const strategy = body.strategy || "round-robin";
+        const allExisting = (await client.profiles()).profiles || [];
+        const used = new Set(allExisting.map((p) => p.proxy).filter(Boolean));
+        let orderedPool = [...pool];
+        if (strategy === "unused-first") {
+          orderedPool = [...pool.filter((v) => !used.has(v)), ...pool.filter((v) => used.has(v))];
+        }
+        const updated = [];
+        for (let i = 0; i < names.length; i++) {
+          const proxyVal = strategy === "random"
+            ? orderedPool[Math.floor(Math.random() * orderedPool.length)]
+            : orderedPool[i % orderedPool.length];
+          await client.updateProfile(names[i], { proxy: proxyVal });
+          updated.push({ name: names[i], proxy: proxyVal });
+        }
+        return json(res, 200, { ok: true, count: updated.length, updated });
+      }
+      if (pathname === "/api/profiles/bulk-tags" && req.method === "POST") {
+        const body = await readJson(req);
+        const names = Array.isArray(body.profiles) ? body.profiles : [];
+        if (!names.length) return json(res, 400, { error: "Chọn ít nhất một profile" });
+        const mode = body.mode || "add";
+        const incoming = Array.isArray(body.tags) ? body.tags : String(body.tags || "").split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
+        for (const name of names) {
+          const cur = await client.getProfile(name);
+          const curTags = Array.isArray(cur.tags) ? cur.tags : [];
+          let next;
+          if (mode === "set") next = incoming;
+          else if (mode === "remove") {
+            const rm = new Set(incoming.map((t) => t.toLowerCase()));
+            next = curTags.filter((t) => !rm.has(t.toLowerCase()));
+          } else {
+            next = [...curTags, ...incoming];
+          }
+          await client.updateProfile(name, { tags: next });
+        }
+        return json(res, 200, { ok: true, count: names.length });
+      }
+      if (pathname === "/api/profiles/bulk-ip-check" && req.method === "POST") {
+        const body = await readJson(req);
+        const names = Array.isArray(body.profiles) ? body.profiles : [];
+        if (!names.length) return json(res, 400, { error: "Chọn ít nhất một profile" });
+        const results = [];
+        const queue = [...names];
+        const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+          while (queue.length) {
+            const name = queue.shift();
+            try {
+              results.push({ ok: true, ...(await client.ipCheck(name)) });
+            } catch (err) {
+              results.push({ ok: false, name, error: err.message });
+            }
+          }
+        });
+        await Promise.all(workers);
+        return json(res, 200, { ok: true, results });
       }
       const profileMatch = pathname.match(/^\/api\/profiles\/([^/]+)$/);
       if (profileMatch) {

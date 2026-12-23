@@ -188,8 +188,7 @@ function toPublicProfile(profile, meta = {}) {
     is_running: running,
     os: profile.os_type || profile.os || "windows",
     os_type: profile.os_type || "windows",
-    engine: profile.engine || "chrome",
-    remote_engine: profile.remote_engine || null,
+    engine: "chrome",
     timezone: profile.timezone ?? null,
     locale: profile.locale ?? null,
     headless: Boolean(profile.headless),
@@ -577,9 +576,7 @@ function createDeveloperApi({ client, store, runner, dataDir, db }) {
 
     if ((pathname === "/api/v2/browser-versions" || pathname === "/api/browser_versions") && method === "GET") {
       json(res, 200, ok([
-        { id: "chrome", version: "chrome", name: "Local Chrome (puppeteer-real-browser + anti-detect)" },
-        { id: "foxprofile:camoufox", version: "camoufox", name: "FoxProfile · Camoufox (cần FoxProfile đang chạy)" },
-        { id: "foxprofile:chrome", version: "chrome", name: "FoxProfile · fingerprint-chromium (cần FoxProfile đang chạy)" }
+        { id: "chrome", version: "chrome", name: "Local Chrome (puppeteer-real-browser + anti-detect)" }
       ]));
       return true;
     }
@@ -653,8 +650,6 @@ function createDeveloperApi({ client, store, runner, dataDir, db }) {
         os_type: input.os_type || input.os,
         timezone: input.timezone,
         locale: input.locale,
-        engine: input.engine,
-        remote_engine: input.remote_engine,
         headless: input.headless,
         turnstile: input.turnstile,
         restore_tabs: input.restore_tabs,

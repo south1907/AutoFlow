@@ -277,6 +277,11 @@ function buildRuntimeFingerprint(fp, { realUserAgent = "", realClientHints = nul
   };
 
   const languages = Array.isArray(geo?.languages) && geo.languages.length ? geo.languages : fp.languages;
+  const noise = {
+    canvas: fp.noise?.canvas === true,
+    audio: fp.noise?.audio === true
+  };
+  const needsJsInjection = Boolean(!sameOs || noise.canvas || noise.audio);
 
   return {
     ...fp,
@@ -290,6 +295,12 @@ function buildRuntimeFingerprint(fp, { realUserAgent = "", realClientHints = nul
     platform: sameOs ? null : preset.platform,
     webglVendor: sameOs ? null : fp.webglVendor,
     webglRenderer: sameOs ? null : fp.webglRenderer,
+    hardwareConcurrency: null,
+    deviceMemory: null,
+    screen: null,
+    jsLanguages: null,
+    noise,
+    needsJsInjection,
     timezone: geo?.timezone || fp.timezone,
     locale: geo?.locale || fp.locale,
     languages
@@ -332,8 +343,7 @@ function computeFingerprintWarnings({ profile = {}, fp = null, geo = null, hostO
  * Must stay self-contained: it is serialised and run inside the page.
  */
 function fingerprintInjectionFn(fp) {
-  if (window.__afFpApplied) return;
-  try { Object.defineProperty(window, "__afFpApplied", { value: true, enumerable: false }); } catch {}
+  if (!fp || !fp.needsJsInjection) return;
 
   // Make patched functions look native to Function.prototype.toString
   const nativeText = new WeakMap();
@@ -347,7 +357,7 @@ function fingerprintInjectionFn(fp) {
   nativeText.set(toStringPatched, "function toString() { [native code] }");
   try {
     Object.defineProperty(Function.prototype, "toString", { value: toStringPatched, configurable: true, writable: true, enumerable: false });
-  } catch {}
+  } catch { }
   const markNative = (fn, name) => {
     nativeText.set(fn, `function ${name}() { [native code] }`);
     return fn;
@@ -360,7 +370,7 @@ function fingerprintInjectionFn(fp) {
       const getter = Object.getOwnPropertyDescriptor(holder, prop).get;
       markNative(getter, `get ${prop}`);
       Object.defineProperty(proto, prop, { get: getter, configurable: true, enumerable: true });
-    } catch {}
+    } catch { }
   };
 
   const patchMethod = (proto, name, makeImpl) => {
@@ -371,18 +381,17 @@ function fingerprintInjectionFn(fp) {
     markNative(wrapped, name);
     try {
       Object.defineProperty(proto, name, { value: wrapped, configurable: true, writable: true, enumerable: false });
-    } catch {}
+    } catch { }
   };
 
-  // Navigator / screen
   try {
     if (navigator.webdriver) defineGetter(Navigator.prototype, "webdriver", false);
-  } catch {}
+  } catch { }
   if (fp.platform) defineGetter(Navigator.prototype, "platform", fp.platform);
   if (fp.hardwareConcurrency) defineGetter(Navigator.prototype, "hardwareConcurrency", fp.hardwareConcurrency);
   if (fp.deviceMemory) defineGetter(Navigator.prototype, "deviceMemory", fp.deviceMemory);
-  if (Array.isArray(fp.languages) && fp.languages.length) {
-    const langs = Object.freeze([...fp.languages]);
+  if (Array.isArray(fp.jsLanguages) && fp.jsLanguages.length) {
+    const langs = Object.freeze([...fp.jsLanguages]);
     defineGetter(Navigator.prototype, "languages", langs);
     defineGetter(Navigator.prototype, "language", langs[0]);
   }
@@ -425,7 +434,7 @@ function fingerprintInjectionFn(fp) {
     return x / 4294967296;
   };
 
-  if (!fp.noise || fp.noise.canvas !== false) {
+  if (fp.noise && fp.noise.canvas === true) {
     const noisify = (data) => {
       for (let i = 0; i < data.length; i += 4) {
         if (data[i + 3] === 0) continue;
@@ -449,7 +458,7 @@ function fingerprintInjectionFn(fp) {
     if (C2D) {
       patchMethod(C2D.prototype, "getImageData", (orig) => function getImageData(...args) {
         const img = orig.apply(this, args);
-        try { noisify(img.data); } catch {}
+        try { noisify(img.data); } catch { }
         return img;
       });
     }
@@ -467,17 +476,17 @@ function fingerprintInjectionFn(fp) {
     };
     patchMethod(HTMLCanvasElement.prototype, "toDataURL", (orig) => function toDataURL(...args) {
       let copy = null;
-      try { copy = noisyCopy(this); } catch {}
+      try { copy = noisyCopy(this); } catch { }
       return orig.apply(copy || this, args);
     });
     patchMethod(HTMLCanvasElement.prototype, "toBlob", (orig) => function toBlob(...args) {
       let copy = null;
-      try { copy = noisyCopy(this); } catch {}
+      try { copy = noisyCopy(this); } catch { }
       return orig.apply(copy || this, args);
     });
   }
 
-  if ((!fp.noise || fp.noise.audio !== false) && window.AudioBuffer) {
+  if (fp.noise && fp.noise.audio === true && window.AudioBuffer) {
     const touched = new WeakMap();
     const addNoise = (buffer, channel, arr) => {
       let set = touched.get(buffer);
@@ -490,7 +499,7 @@ function fingerprintInjectionFn(fp) {
     };
     patchMethod(AudioBuffer.prototype, "getChannelData", (orig) => function getChannelData(channel) {
       const arr = orig.call(this, channel);
-      try { addNoise(this, channel, arr); } catch {}
+      try { addNoise(this, channel, arr); } catch { }
       return arr;
     });
   }

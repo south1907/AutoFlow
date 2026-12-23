@@ -27,11 +27,9 @@
 - **Timezone/locale tự theo IP proxy**: để trống Timezone/Locale khi tạo profile → lúc mở, AutoFlow tra IP thoát của proxy (lưu `geo.json`, dùng lại nếu lần tra sau lỗi) và đặt timezone theo IP, locale theo quốc gia. Không có proxy → theo máy. Giá trị ghim tay luôn được ưu tiên (có cảnh báo nếu lệch IP). Nút **⌖ Check IP** trên mỗi profile.
 - **Timezone cho cả tiến trình Chrome** (biến `TZ`), nên Web Worker cũng khớp, không chỉ trang chính.
 - **Chặn WebRTC lộ IP thật** khi dùng proxy (`disable_non_proxied_udp`).
-- **User-Agent/UA-CH lấy từ chính Chrome đang chạy** (đúng version, bỏ chữ `HeadlessChrome`). Cùng OS với máy: giữ nguyên platform/GPU thật; khác OS: giả OS nhất quán và hiện cảnh báo ⚠.
-- **Nhiễu canvas & audio theo từng profile**: ổn định trong một profile, khác nhau giữa các profile. Hàm bị vá trả về `[native code]` khi gọi `toString()`.
-- **Engine FoxProfile tuỳ chọn**: Settings → bật FoxProfile + URL/token. Khi tạo profile chọn *FoxProfile · Camoufox* hoặc *FoxProfile · fingerprint-chromium*; workflow, lịch, cookies, fingerprint chạy giống profile Local Chrome. Nút **⇄ Liên kết profile có sẵn** để nhập profile đang có trên FoxProfile. Browser Live chỉ áp dụng cho Local Chrome.
+- **User-Agent/UA-CH lấy từ chính Chrome đang chạy** (đúng version, bỏ chữ `HeadlessChrome`). Cùng OS với máy: giữ nguyên toàn bộ prototype JS (không vá `Canvas`, `Audio`, `Screen`, `Navigator`, `Function.prototype.toString`) để qua kiểm tra *No masking detected* trên Pixelscan; khác OS: giả OS nhất quán và hiện cảnh báo ⚠.
 
-Giới hạn còn lại: fingerprint Local Chrome vẫn sửa bằng JavaScript (font, GPU thật vẫn lộ khi giả OS khác); cần anti-detect mạnh nhất thì dùng engine FoxProfile Camoufox.
+Giới hạn: AutoFlow chỉ chạy Local Chrome (cô lập profile bằng `user-data-dir`, proxy, `TZ`, `--lang`, CDP timezone/locale và `puppeteer-real-browser`); nên chọn OS Fingerprint trùng với máy chạy thật để tránh lộ font/GPU và tránh bị phát hiện masking.
 
 ## Cài đặt & Chạy
 
@@ -60,8 +58,6 @@ Chạy nền qua script:
 | `AUTOFLOW_DATA_DIR` | `./data` | Thư mục lưu SQLite, profiles và `files/` |
 | `AUTOFLOW_API_TOKEN` | `(trống)` | Nếu đặt, mọi request `/api/*` cần `Authorization: Bearer <token>` |
 | `CHROME_PATH` | `(tự tìm)` | Đường dẫn thực thi Chrome tuỳ chọn |
-| `FOXPROFILE_URL` | `(trống)` | Nếu đặt, bật sẵn engine FoxProfile với URL này |
-| `FOXPROFILE_API_TOKEN` | `(trống)` | Token API của FoxProfile |
 
 ## CLI Workflow
 

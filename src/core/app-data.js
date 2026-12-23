@@ -33,9 +33,14 @@ class SettingsStore {
       chromeExecutablePath: process.env.CHROME_PATH || "",
       defaultHeadless: false,
       defaultTurnstile: false,
-      foxprofileEnabled: Boolean(process.env.FOXPROFILE_URL),
-      foxprofileUrl: process.env.FOXPROFILE_URL || "http://127.0.0.1:8000",
-      foxprofileToken: process.env.FOXPROFILE_API_TOKEN || "",
+      autoRecoverCrash: false,
+      telegramBotToken: "",
+      telegramChatId: "",
+      discordWebhookUrl: "",
+      webhookUrl: "",
+      notifyOnSuccess: false,
+      notifyOnError: true,
+      notifyOnCrash: true,
       theme: "dark"
     };
   }
@@ -65,10 +70,15 @@ class SettingsStore {
       chromeExecutablePath: data.chromeExecutablePath || "",
       defaultHeadless: Boolean(data.defaultHeadless),
       defaultTurnstile: Boolean(data.defaultTurnstile),
-      foxprofileEnabled: Boolean(data.foxprofileEnabled),
-      foxprofileUrl: data.foxprofileUrl || "http://127.0.0.1:8000",
-      foxprofileToken: data.foxprofileToken ? "••••••••" : "",
-      hasFoxprofileToken: Boolean(data.foxprofileToken),
+      autoRecoverCrash: Boolean(data.autoRecoverCrash),
+      telegramBotToken: data.telegramBotToken ? "••••••••" : "",
+      hasTelegramBotToken: Boolean(data.telegramBotToken),
+      telegramChatId: data.telegramChatId || "",
+      discordWebhookUrl: data.discordWebhookUrl || "",
+      webhookUrl: data.webhookUrl || "",
+      notifyOnSuccess: Boolean(data.notifyOnSuccess),
+      notifyOnError: data.notifyOnError !== false,
+      notifyOnCrash: data.notifyOnCrash !== false,
       theme: data.theme || "dark"
     };
   }
@@ -109,18 +119,29 @@ class SettingsStore {
     if (input.defaultTurnstile !== undefined) {
       data.defaultTurnstile = Boolean(input.defaultTurnstile);
     }
-    if (input.foxprofileEnabled !== undefined) {
-      data.foxprofileEnabled = Boolean(input.foxprofileEnabled);
+    if (input.autoRecoverCrash !== undefined) {
+      data.autoRecoverCrash = Boolean(input.autoRecoverCrash);
     }
-    if (typeof input.foxprofileUrl === "string" && input.foxprofileUrl.trim()) {
-      const url = input.foxprofileUrl.trim().replace(/\/$/, "");
-      let parsed;
-      try { parsed = new URL(url); } catch { throw new Error("FoxProfile URL không hợp lệ"); }
-      if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("FoxProfile URL phải dùng HTTP hoặc HTTPS");
-      data.foxprofileUrl = url;
+    if (typeof input.telegramBotToken === "string" && input.telegramBotToken !== "••••••••") {
+      data.telegramBotToken = input.telegramBotToken.trim().slice(0, 200);
     }
-    if (typeof input.foxprofileToken === "string" && input.foxprofileToken !== "••••••••") {
-      data.foxprofileToken = input.foxprofileToken.trim();
+    if (typeof input.telegramChatId === "string") {
+      data.telegramChatId = input.telegramChatId.trim().slice(0, 100);
+    }
+    if (typeof input.discordWebhookUrl === "string") {
+      data.discordWebhookUrl = input.discordWebhookUrl.trim().slice(0, 500);
+    }
+    if (typeof input.webhookUrl === "string") {
+      data.webhookUrl = input.webhookUrl.trim().slice(0, 500);
+    }
+    if (input.notifyOnSuccess !== undefined) {
+      data.notifyOnSuccess = Boolean(input.notifyOnSuccess);
+    }
+    if (input.notifyOnError !== undefined) {
+      data.notifyOnError = Boolean(input.notifyOnError);
+    }
+    if (input.notifyOnCrash !== undefined) {
+      data.notifyOnCrash = Boolean(input.notifyOnCrash);
     }
     if (typeof input.theme === "string") {
       data.theme = input.theme.slice(0, 40);

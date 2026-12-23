@@ -30,6 +30,11 @@ function applyCommonMeta(step, input, label) {
   step.disableBlock = input.disableBlock === true;
   step.breakpoint = input.breakpoint === true;
   step.delay = validateDelay(input.delay, label);
+  const rc = input.stepRetryCount === undefined || input.stepRetryCount === "" ? 0 : Number(input.stepRetryCount);
+  step.stepRetryCount = Number.isInteger(rc) && rc >= 0 && rc <= 10 ? rc : 0;
+  const rd = input.stepRetryDelayMs === undefined || input.stepRetryDelayMs === "" ? 1000 : Number(input.stepRetryDelayMs);
+  step.stepRetryDelayMs = Number.isInteger(rd) && rd >= 0 && rd <= 60_000 ? rd : 1000;
+  step.continueOnError = input.continueOnError === true;
   return step;
 }
 

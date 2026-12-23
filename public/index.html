@@ -19,11 +19,13 @@
         <div><strong>AutoFlow</strong><small>CHROME STUDIO</small></div>
       </div>
       <nav class="nav-main" aria-label="Điều hướng chính">
+        <a class="nav-item" href="/dashboard" data-route="dashboard" data-short="DB" title="Dashboard">Dashboard</a>
         <a class="nav-item active" href="/profiles" data-route="profiles" data-short="PF" title="Profiles">Profiles</a>
         <a class="nav-item" href="/browser" data-route="browser" data-short="BR" title="Browser Live">Browser Live</a>
         <a class="nav-item" href="/social" data-route="social" data-short="SO" title="Social accounts">Social</a>
         <a class="nav-item" href="/proxies" data-route="proxies" data-short="PX" title="Proxies">Proxies</a>
         <a class="nav-item" href="/workflows" data-route="workflows" data-short="WF" title="Workflows">Workflows</a>
+        <a class="nav-item" href="/crawler" data-route="crawler" data-short="CR" title="Crawler Studio">Crawler</a>
         <a class="nav-item" href="/schedule" data-route="schedule" data-short="SC" title="Schedule">Schedule</a>
         <a class="nav-item" href="/storage" data-route="storage" data-short="ST" title="Storage">Storage</a>
         <a class="nav-item" href="/logs" data-route="logs" data-short="LG" title="Logs">Logs</a>
@@ -41,13 +43,47 @@
     <main class="main">
       <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+      <!-- DASHBOARD -->
+      <section id="view-dashboard" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">GIÁM SÁT &amp; THỐNG KÊ</div><h1>Dashboard</h1><p>Tổng quan tỷ lệ chạy workflow, sức khỏe Chrome profiles, lịch chạy và cảnh báo lỗi gần nhất.</p></div>
+          <div class="page-actions">
+            <button id="refresh-dashboard" class="button button-outline" type="button">↻ Làm mới</button>
+          </div>
+        </header>
+        <div id="dash-kpis" class="dash-kpi-grid"></div>
+        <div class="dash-grid">
+          <div class="panel compact-panel">
+            <div class="panel-heading"><span>Xu hướng chạy 7 ngày qua</span><span class="muted">Thành công / Lỗi</span></div>
+            <div id="dash-chart" class="dash-chart"></div>
+          </div>
+          <div class="panel compact-panel">
+            <div class="panel-heading"><span>Top Workflows</span><span class="muted">Lượt chạy · Tỷ lệ</span></div>
+            <table class="data-table" id="dash-top-flows"><thead><tr><th>Workflow</th><th>Lượt</th><th>Thành công</th></tr></thead><tbody></tbody></table>
+          </div>
+        </div>
+        <div class="dash-grid" style="margin-top:14px">
+          <div class="panel compact-panel">
+            <div class="panel-heading"><span>Lỗi gần nhất</span><a href="/logs" class="button button-ghost" style="padding:4px 8px">Xem Logs →</a></div>
+            <div id="dash-errors" class="dash-list"></div>
+          </div>
+          <div class="panel compact-panel">
+            <div class="panel-heading"><span>Sự cố Chrome Crash</span><span class="muted">Tự phục hồi cài ở Settings</span></div>
+            <div id="dash-crashes" class="dash-list"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- PROFILES -->
       <section id="view-profiles" class="view active">
         <header class="page-header">
-          <div><div class="eyebrow">LOCAL CHROME · ANTI-DETECT</div><h1>Profiles</h1><p>Quản lý nhiều Chrome profile độc lập (proxy, fingerprint, cookies, extensions, session).</p></div>
+          <div><div class="eyebrow">LOCAL CHROME · ANTI-DETECT</div><h1>Profiles</h1><p>Quản lý nhiều Chrome profile độc lập (proxy, fingerprint, cookies, extensions, tags, session).</p></div>
           <div class="page-actions">
             <input id="profile-search" class="input" placeholder="Tìm profile..." aria-label="Tìm profile">
             <select id="profile-filter" class="input" aria-label="Lọc"><option value="all">Tất cả</option><option value="running">Đang chạy</option><option value="stopped">Đã tắt</option><option value="proxy">Có proxy</option></select>
+            <select id="profile-tag-filter" class="input" aria-label="Lọc theo tag"><option value="">Tất cả tag</option></select>
+            <button id="tile-profiles" class="button button-outline" type="button" title="Xếp lưới cửa sổ Chrome đang chạy">⊞ Xếp cửa sổ</button>
+            <button id="import-export-profiles" class="button button-outline" type="button" title="Import / Export danh sách profile">⇅ Import/Export</button>
             <button id="refresh-profiles-page" class="button button-outline" type="button">↻ Tải lại</button>
             <button id="new-profile" class="button button-primary" type="button">＋ Tạo profile</button>
           </div>
@@ -56,6 +92,9 @@
           <span id="profile-selected-count">0 đã chọn</span>
           <button type="button" data-bulk="launch" class="button button-outline">Mở</button>
           <button type="button" data-bulk="stop" class="button button-outline">Dừng</button>
+          <button type="button" data-bulk="ip-check" class="button button-outline">⌖ Check IP</button>
+          <button type="button" data-bulk="assign-proxy" class="button button-outline">⇄ Gán Proxy Pool</button>
+          <button type="button" data-bulk="tags" class="button button-outline"># Gắn Tag</button>
           <button type="button" data-bulk="delete" class="button button-outline danger-text">Xóa</button>
         </div>
         <div class="table-wrap"><table class="data-table" id="profiles-table"><thead><tr><th><input type="checkbox" id="profile-check-all" aria-label="Chọn tất cả"></th><th>Tên</th><th>Engine</th><th>Proxy</th><th>OS / Locale</th><th>Trạng thái</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
@@ -87,7 +126,7 @@
           </div>
 
           <div class="panel compact-panel">
-            <div class="panel-heading"><span>Hành động XPath / CSS</span><button id="bl-screenshot" class="button button-outline" type="button">◎ Chụp ảnh</button></div>
+            <div class="panel-heading"><span>Hành động XPath / CSS</span><div class="bl-row" style="gap:6px"><button id="bl-pick" class="button button-outline" type="button" title="Click trực tiếp phần tử trên trình duyệt để lấy selector">⌖ Chọn trên trang</button><button id="bl-screenshot" class="button button-outline" type="button">◎ Chụp ảnh</button></div></div>
             <div class="bl-row">
               <input id="bl-xpath" class="input" placeholder="XPath hoặc CSS (vd: //a[@href] hoặc #search)" style="flex:1">
               <input id="bl-index" class="input" type="number" min="0" value="0" style="width:76px" title="Index phần tử">
@@ -204,6 +243,7 @@
               <option value="none">Chưa gắn nhãn</option>
             </select>
             <button id="refresh-flows" class="button button-outline" type="button">↻ Tải lại</button>
+            <button id="open-templates" class="button button-outline" type="button" title="Tạo nhanh từ mẫu workflow có sẵn">✦ Mẫu có sẵn</button>
             <button id="import-flow" class="button button-outline" type="button" title="Nhập flow JSON">⇓ Nhập (.json)</button>
             <input id="import-flow-file" type="file" accept="application/json,.json" hidden>
             <button id="new-flow" class="button button-primary" type="button">＋ Tạo flow</button>
@@ -518,10 +558,129 @@
         </div>
       </section>
 
+      <!-- VISUAL CRAWLER STUDIO -->
+      <section id="view-crawler" class="view">
+        <header class="page-header">
+          <div><div class="eyebrow">SCRAPE STUDIO · KHÔNG CẦN VIẾT JSON</div><h1>Crawler</h1><p>Thu thập dữ liệu trực quan: tách trường bằng Visual Picker, phân trang, đi theo link, giới hạn tốc độ và xuất CSV/Excel/Storage.</p></div>
+          <div class="page-actions">
+            <button id="crawler-new" class="button button-primary" type="button">＋ Tạo Crawler</button>
+          </div>
+        </header>
+        <div class="crawler-layout">
+          <aside class="panel compact-panel crawler-sidebar">
+            <div class="panel-heading"><span>Danh sách Crawler</span><button id="crawler-refresh" class="icon-button" type="button" title="Tải lại">↻</button></div>
+            <div id="crawler-list" class="crawler-list"></div>
+            <div class="panel-heading" style="margin-top:14px"><span>Lịch sử chạy</span></div>
+            <div id="crawler-runs-list" class="crawler-list"></div>
+          </aside>
+          <div class="crawler-main">
+            <form id="crawler-form" class="panel compact-panel">
+              <div class="panel-heading">
+                <span id="crawler-editor-title">Cấu hình Crawler</span>
+                <div class="bl-row" style="gap:6px">
+                  <button id="crawler-save" class="button button-outline" type="submit">Lưu</button>
+                  <button id="crawler-run" class="button button-primary" type="button">▶ Chạy Crawler</button>
+                  <button id="crawler-stop" class="button button-outline danger-text" type="button" hidden>■ Dừng</button>
+                  <button id="crawler-delete" class="icon-button danger" type="button" title="Xóa crawler">⌫</button>
+                </div>
+              </div>
+              <div class="crawler-grid">
+                <label>Tên Crawler
+                  <input id="cr-name" class="input" placeholder="Ví dụ: Lấy danh sách sản phẩm" required>
+                </label>
+                <label>Lưu vào bảng Storage (tuỳ chọn)
+                  <input id="cr-storage" class="input" placeholder="Ví dụ: Products">
+                </label>
+                <label>Pool Profile Chrome (chọn 1 hoặc nhiều, cách nhau bằng dấu phẩy)
+                  <input id="cr-profiles" class="input" value="default" placeholder="default, acc1, acc2">
+                </label>
+                <label>Rate Limit — Nghỉ giữa mỗi trang (ms)
+                  <input id="cr-rate-delay" class="input" type="number" min="0" max="60000" value="800">
+                </label>
+              </div>
+              <label style="display:block;margin-top:10px">URL bắt đầu (mỗi dòng 1 URL)
+                <textarea id="cr-urls" class="input" rows="2" placeholder="https://books.toscrape.com/"></textarea>
+              </label>
+
+              <div class="crawler-section">
+                <div class="panel-heading"><span>1. Trích xuất dữ liệu (Extractor)</span><button id="cr-add-field" class="button button-outline" type="button">＋ Thêm cột</button></div>
+                <div class="bl-row" style="margin-bottom:8px">
+                  <input id="cr-container" class="input" style="flex:1" placeholder="Container mỗi dòng/card (để trống nếu cả trang là 1 dòng · vd: article.product_pod)">
+                  <button id="cr-pick-container" class="button button-outline" type="button" title="Chọn container trên trình duyệt">⌖ Pick</button>
+                </div>
+                <div id="cr-fields" class="cr-fields-list"></div>
+              </div>
+
+              <div class="crawler-section">
+                <div class="panel-heading"><span>2. Phân trang (Pagination)</span></div>
+                <div class="crawler-grid">
+                  <label>Kiểu phân trang
+                    <select id="cr-pag-mode" class="input">
+                      <option value="none">Không phân trang (1 trang)</option>
+                      <option value="click">Click nút Next (CSS/XPath)</option>
+                      <option value="url_param">Tham số URL (?page=1,2,...)</option>
+                      <option value="scroll">Cuộn vô hạn (Infinite Scroll)</option>
+                    </select>
+                  </label>
+                  <label>Số trang tối đa
+                    <input id="cr-pag-max" class="input" type="number" min="1" max="200" value="3">
+                  </label>
+                  <label id="cr-pag-sel-wrap">Selector nút Next
+                    <div class="bl-row" style="gap:6px"><input id="cr-pag-selector" class="input" style="flex:1" placeholder="li.next a"><button id="cr-pick-next" class="button button-outline" type="button">⌖</button></div>
+                  </label>
+                  <label id="cr-pag-param-wrap" hidden>Tên tham số URL
+                    <input id="cr-pag-param" class="input" value="page" placeholder="page">
+                  </label>
+                  <label>Độ trễ chuyển trang (ms)
+                    <input id="cr-pag-delay" class="input" type="number" min="0" max="60000" value="1200">
+                  </label>
+                </div>
+              </div>
+
+              <div class="crawler-section">
+                <div class="panel-heading">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0"><input id="cr-fl-enabled" type="checkbox"><span>3. Đi theo link chi tiết (Follow Links)</span></label>
+                  <button id="cr-add-fl-field" class="button button-outline" type="button">＋ Thêm cột chi tiết</button>
+                </div>
+                <div id="cr-fl-body" hidden>
+                  <div class="crawler-grid" style="margin-bottom:8px">
+                    <label>Selector thẻ &lt;a&gt; link chi tiết
+                      <div class="bl-row" style="gap:6px"><input id="cr-fl-selector" class="input" style="flex:1" placeholder="article h3 a"><button id="cr-pick-fl" class="button button-outline" type="button">⌖</button></div>
+                    </label>
+                    <label>Số link tối đa / trang
+                      <input id="cr-fl-max" class="input" type="number" min="1" max="100" value="10">
+                    </label>
+                  </div>
+                  <div id="cr-fl-fields" class="cr-fields-list"></div>
+                </div>
+              </div>
+
+              <details style="margin-top:10px">
+                <summary class="muted" style="cursor:pointer;font-size:12px">Xem trước JSON cấu hình (chỉ đọc)</summary>
+                <pre id="cr-json-preview" class="developer-pre" style="max-height:180px;margin-top:6px"></pre>
+              </details>
+            </form>
+
+            <div class="panel compact-panel" style="margin-top:14px">
+              <div class="panel-heading">
+                <span id="cr-run-status">Kết quả thu thập</span>
+                <div class="bl-row" style="gap:6px">
+                  <button id="cr-export-csv" class="button button-outline" type="button" disabled>⤓ CSV</button>
+                  <button id="cr-export-xlsx" class="button button-outline" type="button" disabled>⤓ Excel</button>
+                  <button id="cr-export-json" class="button button-outline" type="button" disabled>⤓ JSON</button>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height:280px;overflow:auto"><table class="data-table" id="cr-results-table"><thead></thead><tbody></tbody></table></div>
+              <pre id="cr-run-logs" class="developer-pre" style="max-height:140px;margin-top:10px">Chưa chạy.</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- SETTINGS (Standalone Local Chrome) -->
       <section id="view-settings" class="view">
         <header class="page-header">
-          <div><div class="eyebrow">HỆ THỐNG</div><h1>Settings</h1><p>Cấu hình Local Chrome Engine (puppeteer-real-browser) và số luồng chạy song song.</p></div>
+          <div><div class="eyebrow">HỆ THỐNG</div><h1>Settings</h1><p>Cấu hình Local Chrome Engine, tự phục hồi khi crash và kênh thông báo Telegram / Discord / Webhook.</p></div>
         </header>
         <form id="settings-form" class="settings-form">
           <label>Đường dẫn Chrome tuỳ chọn (để trống để tự tìm Chrome cài sẵn trên máy)
@@ -538,25 +697,35 @@
             <input name="defaultTurnstile" type="checkbox">
             <span>Mặc định bật Turnstile solver (puppeteer-real-browser)</span>
           </label>
+          <label class="field checkbox" style="display:flex;align-items:center;gap:8px">
+            <input name="autoRecoverCrash" type="checkbox">
+            <span>Tự mở lại Chrome nếu profile bị crash đột ngột (tối đa 2 lần / 5 phút)</span>
+          </label>
+
           <div class="panel compact-panel" style="padding:14px 16px">
-            <div class="panel-label">ENGINE FOXPROFILE (TUỲ CHỌN)</div>
-            <p class="field-hint" style="margin-top:0">Kết nối một FoxProfile đang chạy để tạo profile Camoufox / fingerprint-chromium (anti-detect mức lõi trình duyệt). Profile Local Chrome không bị ảnh hưởng.</p>
-            <label class="field checkbox" style="display:flex;align-items:center;gap:8px">
-              <input name="foxprofileEnabled" type="checkbox">
-              <span>Bật engine FoxProfile</span>
+            <div class="panel-label">THÔNG BÁO (TELEGRAM / DISCORD / WEBHOOK)</div>
+            <label>Telegram Bot Token
+              <input name="telegramBotToken" class="input" type="password" autocomplete="off" placeholder="123456:ABC-DEF...">
             </label>
-            <label>FoxProfile URL
-              <input name="foxprofileUrl" class="input" placeholder="http://127.0.0.1:8000">
+            <label>Telegram Chat ID
+              <input name="telegramChatId" class="input" placeholder="-1001234567890 hoặc ID cá nhân">
             </label>
-            <label>API token (để trống nếu FoxProfile không bật token)
-              <input name="foxprofileToken" class="input" type="password" autocomplete="off">
+            <label>Discord Webhook URL
+              <input name="discordWebhookUrl" class="input" placeholder="https://discord.com/api/webhooks/...">
             </label>
-            <div class="bl-row" style="margin-top:8px">
-              <button id="fox-test" class="button button-outline" type="button">Kiểm tra kết nối</button>
-              <button id="fox-sync" class="button button-outline" type="button">⇄ Liên kết profile có sẵn trên FoxProfile</button>
+            <label>Generic Webhook URL (POST JSON)
+              <input name="webhookUrl" class="input" placeholder="https://example.com/webhook">
+            </label>
+            <div class="bl-row" style="gap:16px;margin-top:8px;flex-wrap:wrap">
+              <label style="display:flex;align-items:center;gap:6px"><input name="notifyOnError" type="checkbox"><span>Báo khi lỗi</span></label>
+              <label style="display:flex;align-items:center;gap:6px"><input name="notifyOnSuccess" type="checkbox"><span>Báo khi thành công</span></label>
+              <label style="display:flex;align-items:center;gap:6px"><input name="notifyOnCrash" type="checkbox"><span>Báo khi Chrome crash</span></label>
             </div>
-            <p class="field-hint" id="fox-status"></p>
+            <div class="bl-row" style="margin-top:10px">
+              <button id="test-notification" class="button button-outline" type="button">🔔 Gửi thử thông báo</button>
+            </div>
           </div>
+
           <button class="button button-primary" type="submit">Lưu cài đặt</button>
           <p class="field-hint" id="settings-hint"></p>
         </form>

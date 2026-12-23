@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const Database = require("better-sqlite3");
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 function defaultDataDir() {
   return process.env.AUTOFLOW_DATA_DIR
@@ -151,11 +151,36 @@ function migrateSchema(db) {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS crawlers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      config_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT,
+      updated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_crawlers_updated ON crawlers(updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS crawler_runs (
+      id TEXT PRIMARY KEY,
+      crawler_id TEXT NOT NULL,
+      crawler_name TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'running',
+      started_at TEXT,
+      finished_at TEXT,
+      pages_crawled INTEGER NOT NULL DEFAULT 0,
+      items_count INTEGER NOT NULL DEFAULT 0,
+      error TEXT,
+      items_json TEXT NOT NULL DEFAULT '[]',
+      logs_json TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX IF NOT EXISTS idx_crawler_runs_started ON crawler_runs(started_at DESC);
   `);
 
   ensureColumn(db, "schedules", "close_profile_after", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(db, "profiles", "restore_tabs", "INTEGER NOT NULL DEFAULT 1");
-  ensureColumn(db, "profiles", "remote_engine", "TEXT");
+  ensureColumn(db, "profiles", "tags_json", "TEXT NOT NULL DEFAULT '[]'");
 
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get("schema_version");
   if (!row) {

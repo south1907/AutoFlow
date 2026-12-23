@@ -3,7 +3,7 @@
 const COMMON = ["description", "disableBlock", "breakpoint"];
 const SELECTOR = ["findBy", "selector", "waitForSelector", "waitSelectorTimeout"];
 const VAR_OUT = ["assignVariable", "variableName"];
-const AFTER = ["delay"];
+const AFTER = ["delay", "stepRetryCount", "stepRetryDelayMs", "continueOnError"];
 const specs = {
   navigate: { label: "Mở URL", icon: "↗", category: "Trình duyệt", fields: [...COMMON, "url", "waitForNavigation", "waitTabLoaded", "active", ...AFTER], outs: ["out"] },
   new_tab: { label: "Mở tab mới", icon: "▣", category: "Trình duyệt", fields: [...COMMON, "url", "waitForNavigation", ...AFTER], outs: ["out"] },
@@ -286,7 +286,10 @@ const FIELD_META = {
   triggerData: { label: "Trigger payload JSON", type: "textarea", section: "Cấu hình", wide: true },
   stateAction: { label: "State action", type: "select", section: "Cấu hình", options: [
     { value: "stop-current", label: "Stop current" }, { value: "stop-all", label: "Stop all" }, { value: "list", label: "List runs" }
-  ] }
+  ] },
+  stepRetryCount: { label: "Thử lại khi lỗi (số lần)", type: "number", section: "Chạy", placeholder: "0" },
+  stepRetryDelayMs: { label: "Nghỉ giữa các lần thử (ms)", type: "number", section: "Chạy", placeholder: "1000" },
+  continueOnError: { label: "Bỏ qua lỗi và chạy tiếp", type: "checkbox", section: "Chạy" }
 };
 
 const RULE_OP_OPTIONS = [
@@ -732,6 +735,8 @@ const ROUTES = {
   editor: { path: "/workflows", view: "workflows", title: "Editor", nav: "workflows" },
   schedule: { path: "/schedule", view: "schedule", title: "Schedule", nav: "schedule" },
   storage: { path: "/storage", view: "storage", title: "Storage", nav: "storage" },
+  dashboard: { path: "/dashboard", view: "dashboard", title: "Dashboard", nav: "dashboard" },
+  crawler: { path: "/crawler", view: "crawler", title: "Crawler Studio", nav: "crawler" },
   logs: { path: "/logs", view: "logs", title: "Logs", nav: "logs" },
   extensions: { path: "/extensions", view: "extensions", title: "Extensions", nav: "extensions" },
   developer: { path: "/developer", view: "developer", title: "Developer", nav: "developer" },
@@ -740,6 +745,7 @@ const ROUTES = {
 
 function parseLocation() {
   const raw = location.pathname.replace(/\/+$/, "") || "/";
+  if (raw === "/dashboard") return { name: "dashboard" };
   if (raw === "/" || raw === "/profiles") return { name: "profiles" };
   if (raw === "/browser") return { name: "browser" };
   if (raw === "/social") return { name: "social" };
@@ -748,6 +754,7 @@ function parseLocation() {
   if (raw === "/workflows/new") return { name: "editor", flowId: "new" };
   const edit = raw.match(/^\/workflows\/([a-zA-Z0-9_-]+)$/);
   if (edit) return { name: "editor", flowId: edit[1] };
+  if (raw === "/crawler") return { name: "crawler" };
   if (raw === "/schedule") return { name: "schedule" };
   if (raw === "/storage") return { name: "storage" };
   if (raw === "/logs") return { name: "logs" };
@@ -784,6 +791,7 @@ async function applyRoute() {
     syncPanelToggleUi();
   }
 
+  if (route.name === "dashboard") await refreshDashboard();
   if (route.name === "profiles") await refreshProfilesPage();
   if (route.name === "browser") await refreshBrowserLivePage();
   if (route.name === "social") await refreshSocialPage();
@@ -793,6 +801,7 @@ async function applyRoute() {
     await openEditorRoute(route.flowId);
     await refreshProfiles();
   }
+  if (route.name === "crawler") await refreshCrawlerPage();
   if (route.name === "schedule") await refreshSchedules();
   if (route.name === "storage") await refreshStorage();
   if (route.name === "logs") await refreshLogs();
@@ -803,8 +812,8 @@ async function applyRoute() {
 
 function setView(view) {
   const map = {
-    profiles: "/profiles", browser: "/browser", social: "/social", proxies: "/proxies", workflows: "/workflows", flows: "/workflows",
-    schedule: "/schedule", storage: "/storage", logs: "/logs", extensions: "/extensions",
+    dashboard: "/dashboard", profiles: "/profiles", browser: "/browser", social: "/social", proxies: "/proxies", workflows: "/workflows", flows: "/workflows",
+    crawler: "/crawler", schedule: "/schedule", storage: "/storage", logs: "/logs", extensions: "/extensions",
     developer: "/developer", settings: "/settings"
   };
   return navigate(map[view] || "/profiles");
@@ -818,13 +827,9 @@ async function refreshConnection() {
     const total = health.engine?.profilesTotal ?? 0;
     if (health.engine?.hostOs) state.hostOs = health.engine.hostOs;
     $("connection-label").textContent = health.connected ? `Sẵn sàng (${runCnt}/${total})` : "Mất kết nối";
-    const fox = health.engine?.foxprofile;
-    const sub = fox?.enabled
-      ? `Local Chrome · FoxProfile ${fox.connected ? "✓" : "✕"}`
-      : "Local Chrome Engine";
     if ($("connection-sub")) {
-      $("connection-sub").textContent = sub;
-      $("connection-sub").title = fox?.enabled ? `${fox.url}${fox.error ? ` · ${fox.error}` : ""}` : "";
+      $("connection-sub").textContent = "Local Chrome Engine";
+      $("connection-sub").title = "";
     }
   } catch {
     $("connection-dot").className = "connection-dot offline";
@@ -1500,11 +1505,21 @@ function renderProfilesTable() {
   const tbody = $("profiles-table").querySelector("tbody"); tbody.replaceChildren();
   const query = ($("profile-search").value || "").toLocaleLowerCase("vi");
   const filter = $("profile-filter").value;
+  const tagSelect = $("profile-tag-filter");
+  const prevTag = tagSelect ? tagSelect.value : "";
+  if (tagSelect) {
+    const allTags = [...new Set(state.profiles.flatMap(p => Array.isArray(p.tags) ? p.tags : []))].sort();
+    tagSelect.replaceChildren(new Option("Tất cả tag", ""), ...allTags.map(t => new Option(`#${t}`, t)));
+    if (allTags.includes(prevTag)) tagSelect.value = prevTag;
+  }
+  const activeTag = tagSelect ? tagSelect.value : "";
   const rows = state.profiles.filter(profile => {
-    if (query && !profile.name.toLocaleLowerCase("vi").includes(query)) return false;
+    const tags = Array.isArray(profile.tags) ? profile.tags : [];
+    if (query && !profile.name.toLocaleLowerCase("vi").includes(query) && !tags.some(t => t.toLocaleLowerCase("vi").includes(query))) return false;
     if (filter === "running" && !profile.is_running) return false;
     if (filter === "stopped" && profile.is_running) return false;
     if (filter === "proxy" && !profile.proxy) return false;
+    if (activeTag && !tags.includes(activeTag)) return false;
     return true;
   });
   for (const profile of rows) {
@@ -1519,15 +1534,14 @@ function renderProfilesTable() {
       b.onclick = () => fn().catch(e => showToast(e.message, true));
       return b;
     };
-    const isFox = profile.engine === "foxprofile";
     actions.append(
       mk(profile.is_running ? "■" : "▶", () => api(`/api/profiles/${encodeURIComponent(profile.name)}/${profile.is_running ? "stop" : "launch"}`, { method: "POST" }).then((r) => { if (r?.warnings?.length) showToast(r.warnings.map(w => w.message).join(" · "), true); else if (r?.message) showToast(r.message); refreshProfilesPage(); refreshConnection(); }), profile.is_running ? "Dừng trình duyệt" : "Mở trình duyệt"),
-      ...(isFox ? [] : [mk("◎", () => { state.browserLiveProfile = profile.name; return navigate("/browser"); }, "Browser Live Inspector")]),
+      mk("◎", () => { state.browserLiveProfile = profile.name; return navigate("/browser"); }, "Browser Live Inspector"),
       mk("⌖", () => openProfileIpCheckDialog(profile), "Check IP · timezone/locale theo proxy"),
       mk("⌘", () => openProfileFingerprintDialog(profile), "Xem / Tạo mới Fingerprint"),
       mk("◈", () => openProfileCookiesDialog(profile), "Export / Import Cookies"),
       mk("✎", () => editProfile(profile), "Sửa profile"),
-      mk("×", async () => { if (!confirm(`Xóa profile ${profile.name}?${isFox ? "\n(Profile cũng bị xóa trên FoxProfile)" : ""}`)) return; await api(`/api/profiles/${encodeURIComponent(profile.name)}`, { method: "DELETE" }); refreshProfilesPage(); refreshConnection(); }, "Xóa profile")
+      mk("×", async () => { if (!confirm(`Xóa profile ${profile.name}?`)) return; await api(`/api/profiles/${encodeURIComponent(profile.name)}`, { method: "DELETE" }); refreshProfilesPage(); refreshConnection(); }, "Xóa profile")
     );
     const tdCheck = make("td"); tdCheck.append(check);
     const tdName = make("td");
@@ -1535,21 +1549,16 @@ function renderProfilesTable() {
     if (isProfileSocialEnabled(profile)) {
       tdName.append(make("span", "social-enabled-badge", "Social"));
     }
+    for (const tag of (Array.isArray(profile.tags) ? profile.tags : [])) {
+      tdName.append(make("span", "profile-tag-pill", `#${tag}`));
+    }
     const warnings = (profile.fingerprint_warnings || []).filter(w => w.level === "warn");
     if (warnings.length) {
       const badge = make("span", "fp-warn-badge", "⚠");
       badge.title = warnings.map(w => w.message).join("\n");
       tdName.append(badge);
     }
-    if (profile.remote_error) {
-      const badge = make("span", "fp-warn-badge", "⚠ FoxProfile");
-      badge.title = profile.remote_error;
-      tdName.append(badge);
-    }
-    const engineLabel = isFox
-      ? `FoxProfile · ${profile.remote_engine || "camoufox"}`
-      : `Chrome${profile.headless ? " (headless)" : ""}${profile.turnstile ? " · TS" : ""}`;
-    const tdEngine = make("td", "", engineLabel);
+    const tdEngine = make("td", "", `Chrome${profile.headless ? " (headless)" : ""}${profile.turnstile ? " · TS" : ""}`);
     const tdProxy = make("td", "", profile.proxy_masked || profile.proxy || "—");
     const geoText = (() => {
       if (profile.effective_geo) return `${profile.effective_geo.timezone} · ${profile.effective_geo.locale}`;
@@ -1667,7 +1676,7 @@ async function openProfileIpCheckDialog(profile) {
       ["Timezone của IP", r.ip_timezone || "—"],
       ["Timezone sẽ dùng", r.effective_timezone || r.timezone || "—"],
       ["Locale sẽ dùng", r.effective_locale || r.locale || "—"],
-      ["Nguồn", ({ proxy: "IP proxy (vừa tra)", "proxy-cache": "IP proxy (đã lưu)", pinned: "Đã ghim tay", system: "Máy này", fallback: "Dự phòng", foxprofile: "FoxProfile" })[r.source] || r.source || "—"]
+      ["Nguồn", ({ proxy: "IP proxy (vừa tra)", "proxy-cache": "IP proxy (đã lưu)", pinned: "Đã ghim tay", system: "Máy này", fallback: "Dự phòng" })[r.source] || r.source || "—"]
     ];
     const table = make("table", "data-table");
     const tbody = make("tbody");
@@ -1698,23 +1707,9 @@ async function editProfile(profile = null) {
   } catch {}
   const hostOs = state.hostOs || "windows";
   const proxyHint = savedProxies.length ? ` (hoặc chọn từ kho: ${savedProxies.slice(0, 2).map(p => p.name).join(", ")})` : "";
-  const engineValue = profile
-    ? (profile.engine === "foxprofile" ? `foxprofile:${profile.remote_engine || "camoufox"}` : "chrome")
-    : "chrome";
   const osLabel = (v, l) => ({ value: v, label: v === hostOs ? `${l} (giống máy này — khuyên dùng)` : l });
   await openFormDialog(profile ? "Sửa profile" : "Tạo profile", [
     { name: "name", label: "Tên profile", value: profile?.name || "" },
-    {
-      name: "engine",
-      label: profile ? "Engine (cố định sau khi tạo)" : "Engine",
-      type: "select",
-      value: engineValue,
-      options: [
-        { value: "chrome", label: "Local Chrome (puppeteer-real-browser)" },
-        { value: "foxprofile:camoufox", label: "FoxProfile · Camoufox (anti-detect mạnh, cần FoxProfile)" },
-        { value: "foxprofile:chrome", label: "FoxProfile · fingerprint-chromium (cần FoxProfile)" }
-      ]
-    },
     ...(savedProxies.length ? [{
       name: "proxyPreset",
       label: "Chọn nhanh từ kho Proxies (tuỳ chọn)",
@@ -1728,15 +1723,15 @@ async function editProfile(profile = null) {
     ]},
     { name: "timezone", label: "Timezone (IANA) — để trống = tự theo IP proxy", value: profile?.timezone || "", placeholder: "auto · ví dụ Asia/Ho_Chi_Minh" },
     { name: "locale", label: "Locale — để trống = tự theo quốc gia của IP", value: profile?.locale || "", placeholder: "auto · ví dụ vi-VN" },
-    { name: "headless", label: "Chạy Headless (ẩn cửa sổ, chỉ Local Chrome)", type: "checkbox", value: Boolean(profile?.headless) },
-    { name: "turnstile", label: "Bật Turnstile solver tự động (chỉ Local Chrome)", type: "checkbox", value: Boolean(profile?.turnstile) },
+    { name: "tags", label: "Nhóm / Tags (cách nhau bằng dấu phẩy)", value: Array.isArray(profile?.tags) ? profile.tags.join(", ") : "", placeholder: "facebook, team-a, vip" },
+    { name: "headless", label: "Chạy Headless (ẩn cửa sổ)", type: "checkbox", value: Boolean(profile?.headless) },
+    { name: "turnstile", label: "Bật Turnstile solver tự động", type: "checkbox", value: Boolean(profile?.turnstile) },
     { name: "restore_tabs", label: "Khôi phục các tab phiên trước khi mở lại", type: "checkbox", value: profile ? profile.restore_tabs !== false : true },
     { name: "socialEnabled", label: "Social — quản lý trên màn Social", type: "checkbox", value: profile ? profile.socialEnabled !== false : true }
   ], async payload => {
     if (payload.proxyPreset) payload.proxy = payload.proxyPreset;
     delete payload.proxyPreset;
     if (profile) {
-      delete payload.engine;
       await api(`/api/profiles/${encodeURIComponent(profile.name)}`, { method: "PATCH", body: payload });
     } else {
       await api("/api/profiles", { method: "POST", body: payload });
@@ -1749,10 +1744,6 @@ async function editProfile(profile = null) {
   const form = $("form-dialog-body");
   for (const select of form.querySelectorAll("select")) {
     if (select.name === "os_type") select.value = profile?.os_type || hostOs;
-    if (select.name === "engine") {
-      select.value = engineValue;
-      if (profile) select.disabled = true;
-    }
     if (select.name === "proxyPreset") {
       select.onchange = () => {
         const proxyInput = form.querySelector('input[name="proxy"]');
@@ -2310,24 +2301,15 @@ async function loadSettings() {
   form.concurrency.value = data.concurrency || 2;
   form.defaultHeadless.checked = Boolean(data.defaultHeadless);
   form.defaultTurnstile.checked = Boolean(data.defaultTurnstile);
-  form.foxprofileEnabled.checked = Boolean(data.foxprofileEnabled);
-  form.foxprofileUrl.value = data.foxprofileUrl || "http://127.0.0.1:8000";
-  form.foxprofileToken.value = data.hasFoxprofileToken ? "••••••••" : "";
+  if (form.autoRecoverCrash) form.autoRecoverCrash.checked = Boolean(data.autoRecoverCrash);
+  if (form.telegramBotToken) form.telegramBotToken.value = data.hasTelegramBotToken ? "••••••••" : "";
+  if (form.telegramChatId) form.telegramChatId.value = data.telegramChatId || "";
+  if (form.discordWebhookUrl) form.discordWebhookUrl.value = data.discordWebhookUrl || "";
+  if (form.webhookUrl) form.webhookUrl.value = data.webhookUrl || "";
+  if (form.notifyOnSuccess) form.notifyOnSuccess.checked = Boolean(data.notifyOnSuccess);
+  if (form.notifyOnError) form.notifyOnError.checked = data.notifyOnError !== false;
+  if (form.notifyOnCrash) form.notifyOnCrash.checked = data.notifyOnCrash !== false;
   $("settings-hint").textContent = "Chế độ Web Standalone · Local Chrome (puppeteer-real-browser + anti-detect).";
-  refreshFoxStatus();
-}
-
-async function refreshFoxStatus() {
-  const el = $("fox-status");
-  if (!el) return;
-  try {
-    const st = await api("/api/foxprofile/status");
-    if (!st.enabled) el.textContent = "FoxProfile đang tắt.";
-    else if (st.connected) el.textContent = `✓ Đã kết nối ${st.url}${st.info?.version ? ` · v${st.info.version}` : ""}`;
-    else el.textContent = `✕ Không kết nối được ${st.url}: ${st.error || ""}`;
-  } catch (e) {
-    el.textContent = e.message;
-  }
 }
 
 const DEVELOPER_ENDPOINTS = [
@@ -3646,6 +3628,23 @@ function renderInspector() {
         if (name === "disableBlock" || name === "breakpoint") continue;
         if (!fieldVisible(step, name)) continue;
         box.append(field(step, name, { locked }));
+        if (name === "selector" && !locked) {
+          const pickBtn = make("button", "button button-outline", "⌖ Chọn phần tử trực tiếp trên trang");
+          pickBtn.type = "button";
+          pickBtn.style.marginTop = "4px";
+          pickBtn.onclick = () => {
+            const prof = getSelectedRunProfile() || state.profiles.find(p => p.is_running)?.name || "default";
+            runVisualPicker(prof, (picked) => {
+              step.findBy = "cssSelector";
+              step.selector = picked.css || picked.xpath;
+              markDirty();
+              renderInspector();
+              renderSteps();
+              showToast(`Đã chọn: ${step.selector}`);
+            });
+          };
+          box.append(pickBtn);
+        }
         count += 1;
       }
       if (count) form.append(box);
@@ -4560,6 +4559,16 @@ function bind() {
   $("refresh-profiles-page").onclick = () => refreshProfilesPage();
   $("profile-search").oninput = () => renderProfilesTable();
   $("profile-filter").onchange = () => renderProfilesTable();
+  $("profile-tag-filter")?.addEventListener("change", () => renderProfilesTable());
+  $("tile-profiles")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/profiles/tile", { method: "POST", body: { screenWidth: window.screen?.availWidth || 1440, screenHeight: window.screen?.availHeight || 900 } });
+      showToast(r.count ? `Đã xếp ${r.count} cửa sổ Chrome (${r.grid.cols}×${r.grid.rows})` : "Chưa có profile nào đang chạy");
+    } catch (e) { showToast(e.message, true); }
+  });
+  $("import-export-profiles")?.addEventListener("click", () => openProfilesImportExportDialog().catch(e => showToast(e.message, true)));
+  $("open-templates")?.addEventListener("click", () => openTemplatesDialog().catch(e => showToast(e.message, true)));
+  $("refresh-dashboard")?.addEventListener("click", () => refreshDashboard().catch(e => showToast(e.message, true)));
   $("new-profile").onclick = () => editProfile(null);
   $("social-accounts-close")?.addEventListener("click", () => $("social-accounts-dialog")?.close());
   $("social-accounts-cancel")?.addEventListener("click", () => $("social-accounts-dialog")?.close());
@@ -4583,8 +4592,47 @@ function bind() {
   };
   $("profile-bulk").addEventListener("click", async event => {
     const action = event.target.dataset.bulk; if (!action) return;
-    await api("/api/profiles/bulk", { method: "POST", body: { action, names: [...state.selectedProfiles] } });
-    state.selectedProfiles.clear(); refreshProfilesPage();
+    const names = [...state.selectedProfiles];
+    if (!names.length) return;
+    try {
+      if (action === "assign-proxy") {
+        await openFormDialog("Gán Proxy Pool cho " + names.length + " profile", [
+          { name: "strategy", label: "Chiến lược phân bổ", type: "select", value: "unused-first", options: [
+            { value: "unused-first", label: "Ưu tiên proxy chưa dùng" },
+            { value: "round-robin", label: "Chia vòng tròn (round-robin)" },
+            { value: "random", label: "Ngẫu nhiên" }
+          ] }
+        ], async body => {
+          const r = await api("/api/profiles/bulk-assign-proxy", { method: "POST", body: { profiles: names, strategy: body.strategy } });
+          showToast(`Đã gán proxy cho ${r.count} profile`);
+          refreshProfilesPage();
+        });
+        return;
+      }
+      if (action === "tags") {
+        await openFormDialog("Gắn Tag cho " + names.length + " profile", [
+          { name: "mode", label: "Thao tác", type: "select", value: "add", options: [
+            { value: "add", label: "Thêm tag" }, { value: "set", label: "Ghi đè tag" }, { value: "remove", label: "Gỡ tag" }
+          ] },
+          { name: "tags", label: "Tags (cách nhau bằng dấu phẩy)", value: "", placeholder: "facebook, team-a" }
+        ], async body => {
+          await api("/api/profiles/bulk-tags", { method: "POST", body: { profiles: names, mode: body.mode, tags: body.tags } });
+          showToast(`Đã cập nhật tag cho ${names.length} profile`);
+          refreshProfilesPage();
+        });
+        return;
+      }
+      if (action === "ip-check") {
+        showToast(`Đang kiểm tra IP cho ${names.length} profile...`);
+        const r = await api("/api/profiles/bulk-ip-check", { method: "POST", body: { profiles: names } });
+        const okCount = (r.results || []).filter(x => x.ok).length;
+        showToast(`Check IP xong: ${okCount}/${names.length} thành công`);
+        refreshProfilesPage();
+        return;
+      }
+      await api("/api/profiles/bulk", { method: "POST", body: { action, names } });
+      state.selectedProfiles.clear(); refreshProfilesPage(); refreshConnection();
+    } catch (e) { showToast(e.message, true); }
   });
   $("new-proxy").onclick = () => openFormDialog("Thêm proxy", [
     { name: "name", label: "Tên", value: "" }, { name: "value", label: "Giá trị", value: "", placeholder: "host:port:user:pass" }, { name: "notes", label: "Ghi chú", value: "" }
@@ -4661,20 +4709,24 @@ function bind() {
       concurrency: Number(form.concurrency.value),
       defaultHeadless: form.defaultHeadless.checked,
       defaultTurnstile: form.defaultTurnstile.checked,
-      foxprofileEnabled: form.foxprofileEnabled.checked,
-      foxprofileUrl: form.foxprofileUrl.value,
-      foxprofileToken: form.foxprofileToken.value
+      autoRecoverCrash: Boolean(form.autoRecoverCrash?.checked),
+      telegramBotToken: form.telegramBotToken?.value || "",
+      telegramChatId: form.telegramChatId?.value || "",
+      discordWebhookUrl: form.discordWebhookUrl?.value || "",
+      webhookUrl: form.webhookUrl?.value || "",
+      notifyOnSuccess: Boolean(form.notifyOnSuccess?.checked),
+      notifyOnError: Boolean(form.notifyOnError?.checked),
+      notifyOnCrash: Boolean(form.notifyOnCrash?.checked)
     }});
-    showToast("Đã lưu cài đặt"); refreshConnection(); refreshFoxStatus();
+    showToast("Đã lưu cài đặt"); refreshConnection();
   };
-  $("fox-sync")?.addEventListener("click", async () => {
+  $("test-notification")?.addEventListener("click", async () => {
     try {
-      const r = await api("/api/foxprofile/sync", { method: "POST", body: {} });
-      showToast(`Đã liên kết ${r.imported.length}/${r.total} profile từ FoxProfile${r.skipped.length ? ` · bỏ qua ${r.skipped.length}` : ""}`);
-      refreshConnection();
+      const r = await api("/api/notifications/test", { method: "POST", body: {} });
+      showToast(r.ok ? "Đã gửi thông báo thử thành công!" : "Gửi thất bại — kiểm tra lại token/webhook", !r.ok);
     } catch (e) { showToast(e.message, true); }
   });
-  $("fox-test")?.addEventListener("click", () => refreshFoxStatus());
+  bindCrawlerEvents();
   $("profile-tools-close")?.addEventListener("click", () => $("profile-tools-dialog")?.close());
   bindBrowserLive();
 
@@ -4777,7 +4829,7 @@ async function refreshBrowserLivePage() {
     if (!sel) return;
     const prev = state.browserLiveProfile || sel.value || state.profiles[0]?.name || "default";
     sel.replaceChildren();
-    for (const p of state.profiles.filter((x) => x.engine !== "foxprofile")) {
+    for (const p of state.profiles) {
       const opt = document.createElement("option");
       opt.value = p.name;
       opt.textContent = `${p.is_running ? "● " : "○ "}${p.name}`;
@@ -4908,6 +4960,13 @@ function bindBrowserLive() {
       blLog(r.ok ? r.html : r.error, !r.ok);
     } catch (e) { blLog(e.message, true); }
   });
+  $("bl-pick")?.addEventListener("click", () => {
+    const { profile } = getCtx();
+    runVisualPicker(profile, (picked) => {
+      if ($("bl-xpath")) $("bl-xpath").value = picked.css || picked.xpath;
+      blLog(`Đã chọn phần tử: ${picked.css} (XPath: ${picked.xpath})`);
+    });
+  });
   $("bl-screenshot")?.addEventListener("click", async () => {
     const { profile, pageId } = getCtx();
     try {
@@ -4958,6 +5017,485 @@ function bindBrowserLive() {
       blLog(`Quét được ${r.count} phần tử (${r.xpath})`);
     } catch (e) { blLog(e.message, true); }
   });
+}
+
+/* -------- Visual Element Picker -------- */
+let pickerPollTimer = null;
+async function runVisualPicker(profile, onPicked) {
+  if (!profile) return showToast("Hãy chọn một profile đang mở", true);
+  if (pickerPollTimer) { clearInterval(pickerPollTimer); pickerPollTimer = null; }
+  try {
+    await api("/api/picker/start", { method: "POST", body: { profile } });
+    showToast(`Picker đã bật trên Chrome (${profile}) — click phần tử cần chọn (ESC để hủy)`);
+    let ticks = 0;
+    pickerPollTimer = setInterval(async () => {
+      ticks++;
+      if (ticks > 180) {
+        clearInterval(pickerPollTimer); pickerPollTimer = null;
+        api("/api/picker/stop", { method: "POST", body: { profile } }).catch(() => {});
+        return;
+      }
+      try {
+        const res = await api(`/api/picker/result?profile=${encodeURIComponent(profile)}`);
+        if (res.picked) {
+          clearInterval(pickerPollTimer); pickerPollTimer = null;
+          onPicked(res.picked);
+        } else if (res.cancelled || !res.active) {
+          clearInterval(pickerPollTimer); pickerPollTimer = null;
+          if (res.cancelled) showToast("Đã hủy chọn phần tử");
+        }
+      } catch {
+        clearInterval(pickerPollTimer); pickerPollTimer = null;
+      }
+    }, 500);
+  } catch (e) {
+    showToast(`Không bật được Picker (hãy mở Chrome cho profile "${profile}" trước): ${e.message}`, true);
+  }
+}
+
+/* -------- Workflow Templates Dialog -------- */
+async function openTemplatesDialog() {
+  const dlg = $("profile-tools-dialog");
+  $("profile-tools-title").textContent = "✦ Mẫu Workflow có sẵn";
+  $("profile-tools-hint").textContent = "Chọn mẫu để tạo nhanh một workflow hoàn chỉnh và mở ngay trong Editor.";
+  const body = $("profile-tools-body");
+  const actions = $("profile-tools-actions");
+  body.replaceChildren(make("div", "field-hint", "Đang tải mẫu..."));
+  actions.replaceChildren();
+  dlg.showModal();
+  const data = await api("/api/templates");
+  body.replaceChildren();
+  for (const tpl of data.templates || []) {
+    const card = make("div", "tpl-card");
+    const info = make("div");
+    info.append(
+      make("strong", "", `${tpl.name} (${tpl.stepCount} node)`),
+      make("div", "muted", `[${tpl.category}] ${tpl.description}`)
+    );
+    const btn = make("button", "button button-primary", "Dùng mẫu");
+    btn.type = "button";
+    btn.onclick = async () => {
+      try {
+        const created = await api(`/api/templates/${encodeURIComponent(tpl.id)}/use`, { method: "POST", body: {} });
+        dlg.close();
+        showToast(`Đã tạo workflow "${created.name}"`);
+        await navigate(`/workflows/${created.id}`);
+      } catch (e) { showToast(e.message, true); }
+    };
+    card.append(info, btn);
+    body.append(card);
+  }
+}
+
+/* -------- Profiles Import / Export Dialog -------- */
+async function openProfilesImportExportDialog() {
+  const dlg = $("profile-tools-dialog");
+  $("profile-tools-title").textContent = "⇅ Import / Export Profiles";
+  $("profile-tools-hint").textContent = "Xuất JSON tất cả profile hiện có, hoặc dán JSON / danh sách dòng (name,proxy,os_type,tags) để tạo hàng loạt.";
+  const body = $("profile-tools-body");
+  const actions = $("profile-tools-actions");
+  const ta = make("textarea", "input");
+  ta.rows = 10;
+  ta.style.fontFamily = "var(--mono, monospace)";
+  ta.style.fontSize = "12px";
+  ta.placeholder = 'Ví dụ mỗi dòng:\nacc1,http://user:pass@1.2.3.4:8080,macos,team-a\nacc2,,macos,team-b\n\nHoặc dán mảng JSON từ nút Export.';
+  body.replaceChildren(ta);
+
+  const exportBtn = make("button", "button button-outline", "⤓ Tải JSON hiện tại");
+  exportBtn.type = "button";
+  exportBtn.onclick = async () => {
+    const data = await api("/api/profiles/export");
+    ta.value = JSON.stringify(data.profiles || [], null, 2);
+    showToast(`Đã tải ${data.total} profile`);
+  };
+  const importBtn = make("button", "button button-primary", "⇑ Import Profiles");
+  importBtn.type = "button";
+  importBtn.onclick = async () => {
+    const raw = ta.value.trim();
+    if (!raw) return showToast("Nhập dữ liệu trước khi import", true);
+    let profiles = [];
+    if (raw.startsWith("[") || raw.startsWith("{")) {
+      const parsed = JSON.parse(raw);
+      profiles = Array.isArray(parsed) ? parsed : (parsed.profiles || []);
+    } else {
+      for (const line of raw.split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t || t.startsWith("#")) continue;
+        const [name, proxy = "", os_type = "", ...restTags] = t.split(",").map(s => s.trim());
+        if (name) profiles.push({ name, proxy, os_type: os_type || undefined, tags: restTags.join(",") });
+      }
+    }
+    const r = await api("/api/profiles/import", { method: "POST", body: { profiles } });
+    dlg.close();
+    showToast(`Import xong: tạo ${r.created.length}, bỏ qua ${r.skipped.length}`);
+    refreshProfilesPage(); refreshConnection();
+  };
+  actions.replaceChildren(exportBtn, importBtn);
+  dlg.showModal();
+}
+
+/* -------- Dashboard Analytics -------- */
+async function refreshDashboard() {
+  try {
+    const data = await api("/api/analytics/summary");
+    const k = data.kpis || {};
+    const kpiWrap = $("dash-kpis");
+    if (kpiWrap) {
+      const cards = [
+        ["Profiles", `${k.profilesRunning || 0} / ${k.profilesTotal || 0}`, "Đang chạy / Tổng số"],
+        ["Workflows & Crawlers", `${k.workflowsTotal || 0} / ${k.crawlersTotal || 0}`, "Workflow / Crawler job"],
+        ["Tỷ lệ thành công", `${k.successRate ?? 100}%`, `${k.successRuns || 0} thành công · ${k.errorRuns || 0} lỗi`],
+        ["Thời gian chạy TB", k.avgDurationMs ? `${(k.avgDurationMs / 1000).toFixed(1)}s` : "—", `Tổng ${k.totalRuns || 0} lượt chạy`],
+        ["Lịch tự động", `${k.schedulesEnabled || 0} / ${k.schedulesTotal || 0}`, "Đang bật / Tổng số"],
+        ["Chrome Crash", String(k.crashCount || 0), "Sự cố gần đây"]
+      ];
+      kpiWrap.replaceChildren(...cards.map(([label, val, sub]) => {
+        const c = make("div", "dash-kpi");
+        c.append(make("div", "kpi-label", label), make("div", "kpi-value", val), make("div", "kpi-sub", sub));
+        return c;
+      }));
+    }
+
+    const chart = $("dash-chart");
+    if (chart) {
+      const daily = data.daily || [];
+      const maxVal = Math.max(1, ...daily.map(d => d.total));
+      chart.replaceChildren(...daily.map(d => {
+        const col = make("div", "dash-bar-col");
+        const stack = make("div", "dash-bar-stack");
+        const totalH = Math.round((d.total / maxVal) * 115);
+        stack.style.height = `${Math.max(4, totalH)}px`;
+        if (d.success) {
+          const okBar = make("div", "dash-bar-ok");
+          okBar.style.height = `${Math.round((d.success / Math.max(1, d.total)) * 100)}%`;
+          okBar.title = `Thành công: ${d.success}`;
+          stack.append(okBar);
+        }
+        if (d.error) {
+          const errBar = make("div", "dash-bar-err");
+          errBar.style.height = `${Math.round((d.error / Math.max(1, d.total)) * 100)}%`;
+          errBar.title = `Lỗi: ${d.error}`;
+          stack.append(errBar);
+        }
+        col.append(make("span", "dash-bar-num", String(d.total)), stack, make("span", "dash-bar-label", d.label));
+        return col;
+      }));
+    }
+
+    const topBody = $("dash-top-flows")?.querySelector("tbody");
+    if (topBody) {
+      topBody.replaceChildren();
+      for (const f of data.topWorkflows || []) {
+        const tr = make("tr");
+        tr.append(make("td", "", f.flowName), make("td", "", String(f.total)), make("td", "", `${f.successRate}% (${f.success}/${f.total})`));
+        topBody.append(tr);
+      }
+      if (!data.topWorkflows?.length) {
+        const tr = make("tr"); const td = make("td", "muted", "Chưa có dữ liệu chạy."); td.colSpan = 3; tr.append(td); topBody.append(tr);
+      }
+    }
+
+    const errBox = $("dash-errors");
+    if (errBox) {
+      errBox.replaceChildren();
+      for (const e of data.recentErrors || []) {
+        const item = make("div", "dash-list-item");
+        item.append(make("strong", "", `${e.flowName} · ${e.profile}`), make("div", "run-error", e.error), make("small", "muted", formatDateTime(e.startedAt)));
+        errBox.append(item);
+      }
+      if (!data.recentErrors?.length) errBox.append(make("div", "field-hint", "✓ Không có lỗi gần đây."));
+    }
+
+    const crashBox = $("dash-crashes");
+    if (crashBox) {
+      crashBox.replaceChildren();
+      for (const c of data.crashEvents || []) {
+        const item = make("div", "dash-list-item");
+        item.append(make("strong", "", `Profile: ${c.profile}`), make("div", "", c.recovered ? "✓ Đã tự mở lại" : "Đóng đột ngột"), make("small", "muted", formatDateTime(c.at)));
+        crashBox.append(item);
+      }
+      if (!data.crashEvents?.length) crashBox.append(make("div", "field-hint", "✓ Chưa ghi nhận crash Chrome nào."));
+    }
+  } catch (e) { showToast(e.message, true); }
+}
+
+/* -------- Visual Crawler Studio -------- */
+const crawlerState = { list: [], activeId: null, activeRunId: null, pollTimer: null };
+
+function createCrawlerFieldRow(container, field = {}) {
+  const row = make("div", "cr-field-row");
+  const nameIn = make("input", "input"); nameIn.placeholder = "Tên cột (vd: title)"; nameIn.value = field.name || "";
+  const selIn = make("input", "input"); selIn.placeholder = "CSS hoặc XPath"; selIn.value = field.selector || "";
+  const typeSel = make("select", "input");
+  for (const [v, l] of [["text", "Text"], ["href", "Link (href)"], ["src", "Ảnh (src)"], ["html", "HTML"], ["attr", "Attribute"]]) {
+    typeSel.append(new Option(l, v));
+  }
+  typeSel.value = field.type || "text";
+  const attrIn = make("input", "input"); attrIn.placeholder = "Tên attr / Regex"; attrIn.value = field.type === "attr" ? (field.attr || "") : (field.regex || "");
+  const pickBtn = make("button", "button button-outline", "⌖"); pickBtn.type = "button"; pickBtn.title = "Chọn trên trang";
+  pickBtn.onclick = () => {
+    const prof = (($("cr-profiles")?.value || "default").split(",")[0] || "default").trim();
+    runVisualPicker(prof, (picked) => {
+      selIn.value = picked.css || picked.xpath;
+      updateCrawlerJsonPreview();
+      showToast(`Đã chọn: ${selIn.value}`);
+    });
+  };
+  const delBtn = make("button", "icon-button danger", "×"); delBtn.type = "button";
+  delBtn.onclick = () => { row.remove(); updateCrawlerJsonPreview(); };
+  for (const el of [nameIn, selIn, typeSel, attrIn]) el.addEventListener("input", updateCrawlerJsonPreview);
+  row.append(nameIn, selIn, typeSel, attrIn, pickBtn, delBtn);
+  container.append(row);
+}
+
+function readFieldRows(container) {
+  const rows = [];
+  for (const r of container.querySelectorAll(".cr-field-row")) {
+    const [nameIn, selIn, typeSel, attrIn] = r.querySelectorAll("input, select");
+    const name = nameIn.value.trim();
+    const selector = selIn.value.trim();
+    const type = typeSel.value;
+    if (!name && !selector) continue;
+    rows.push({
+      name,
+      selector,
+      type,
+      attr: type === "attr" ? attrIn.value.trim() : "",
+      regex: type === "attr" ? "" : attrIn.value.trim()
+    });
+  }
+  return rows;
+}
+
+function collectCrawlerPayload() {
+  const profiles = ($("cr-profiles")?.value || "default").split(",").map(s => s.trim()).filter(Boolean);
+  return {
+    id: crawlerState.activeId || undefined,
+    name: ($("cr-name")?.value || "").trim(),
+    config: {
+      startUrls: ($("cr-urls")?.value || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean),
+      storageTable: ($("cr-storage")?.value || "").trim(),
+      extractor: {
+        containerSelector: ($("cr-container")?.value || "").trim(),
+        fields: readFieldRows($("cr-fields"))
+      },
+      pagination: {
+        mode: $("cr-pag-mode")?.value || "none",
+        selector: ($("cr-pag-selector")?.value || "").trim(),
+        paramName: ($("cr-pag-param")?.value || "page").trim(),
+        maxPages: Number($("cr-pag-max")?.value) || 1,
+        delayMs: Number($("cr-pag-delay")?.value) || 1200
+      },
+      followLinks: {
+        enabled: Boolean($("cr-fl-enabled")?.checked),
+        selector: ($("cr-fl-selector")?.value || "").trim(),
+        maxLinksPerPage: Number($("cr-fl-max")?.value) || 10,
+        fields: readFieldRows($("cr-fl-fields"))
+      },
+      pool: { profiles: profiles.length ? profiles : ["default"], concurrency: 1 },
+      rateLimit: { delayMs: Number($("cr-rate-delay")?.value) || 800 }
+    }
+  };
+}
+
+function updateCrawlerJsonPreview() {
+  const pre = $("cr-json-preview");
+  if (!pre) return;
+  try { pre.textContent = JSON.stringify(collectCrawlerPayload().config, null, 2); } catch {}
+}
+
+function syncCrawlerConditionalUI() {
+  const mode = $("cr-pag-mode")?.value || "none";
+  if ($("cr-pag-sel-wrap")) $("cr-pag-sel-wrap").hidden = mode !== "click";
+  if ($("cr-pag-param-wrap")) $("cr-pag-param-wrap").hidden = mode !== "url_param";
+  if ($("cr-fl-body")) $("cr-fl-body").hidden = !$("cr-fl-enabled")?.checked;
+  updateCrawlerJsonPreview();
+}
+
+function loadCrawlerIntoForm(crawler = null) {
+  crawlerState.activeId = crawler?.id || null;
+  const cfg = crawler?.config || {};
+  $("crawler-editor-title").textContent = crawler ? `Sửa: ${crawler.name}` : "Tạo Crawler mới";
+  $("cr-name").value = crawler?.name || "";
+  $("cr-storage").value = cfg.storageTable || "";
+  $("cr-profiles").value = (cfg.pool?.profiles || ["default"]).join(", ");
+  $("cr-rate-delay").value = cfg.rateLimit?.delayMs ?? 800;
+  $("cr-urls").value = (cfg.startUrls || []).join("\n");
+  $("cr-container").value = cfg.extractor?.containerSelector || "";
+  const fWrap = $("cr-fields"); fWrap.replaceChildren();
+  const fields = cfg.extractor?.fields?.length ? cfg.extractor.fields : [{ name: "title", selector: "h1", type: "text" }];
+  fields.forEach(f => createCrawlerFieldRow(fWrap, f));
+
+  $("cr-pag-mode").value = cfg.pagination?.mode || "none";
+  $("cr-pag-selector").value = cfg.pagination?.selector || "";
+  $("cr-pag-param").value = cfg.pagination?.paramName || "page";
+  $("cr-pag-max").value = cfg.pagination?.maxPages ?? 3;
+  $("cr-pag-delay").value = cfg.pagination?.delayMs ?? 1200;
+
+  $("cr-fl-enabled").checked = Boolean(cfg.followLinks?.enabled);
+  $("cr-fl-selector").value = cfg.followLinks?.selector || "";
+  $("cr-fl-max").value = cfg.followLinks?.maxLinksPerPage ?? 10;
+  const flWrap = $("cr-fl-fields"); flWrap.replaceChildren();
+  (cfg.followLinks?.fields || []).forEach(f => createCrawlerFieldRow(flWrap, f));
+
+  syncCrawlerConditionalUI();
+  renderCrawlerLists();
+}
+
+function renderCrawlerLists() {
+  const listEl = $("crawler-list");
+  if (listEl) {
+    listEl.replaceChildren();
+    for (const c of crawlerState.list) {
+      const btn = make("button", `crawler-list-item${c.id === crawlerState.activeId ? " active" : ""}`);
+      btn.type = "button";
+      btn.append(make("strong", "", c.name), make("div", "muted", `${c.config.startUrls.length} URL · ${c.config.extractor.fields.length} cột`));
+      btn.onclick = () => loadCrawlerIntoForm(c);
+      listEl.append(btn);
+    }
+    if (!crawlerState.list.length) listEl.append(make("div", "field-hint", "Chưa có crawler nào."));
+  }
+}
+
+async function refreshCrawlerRuns() {
+  const data = await api("/api/crawler-runs?limit=20");
+  const el = $("crawler-runs-list");
+  if (!el) return;
+  el.replaceChildren();
+  for (const r of data.runs || []) {
+    const btn = make("button", `crawler-list-item${r.id === crawlerState.activeRunId ? " active" : ""}`);
+    btn.type = "button";
+    btn.append(make("strong", "", `${r.crawlerName} (${r.status})`), make("div", "muted", `${r.itemsCount} dòng · ${r.pagesCrawled} trang`));
+    btn.onclick = () => loadCrawlerRunDetail(r.id);
+    el.append(btn);
+  }
+}
+
+async function loadCrawlerRunDetail(runId) {
+  crawlerState.activeRunId = runId;
+  const run = await api(`/api/crawler-runs/${encodeURIComponent(runId)}`);
+  $("cr-run-status").textContent = `${run.crawlerName} · ${run.status} · ${run.itemsCount} dòng (${run.pagesCrawled} trang)`;
+  $("cr-run-logs").textContent = (run.logs || []).join("\n") || "Chưa có log.";
+  const running = run.status === "running";
+  $("crawler-stop").hidden = !running;
+  const hasData = (run.items || []).length > 0;
+  $("cr-export-csv").disabled = !hasData;
+  $("cr-export-xlsx").disabled = !hasData;
+  $("cr-export-json").disabled = !hasData;
+
+  const table = $("cr-results-table");
+  const thead = table.querySelector("thead");
+  const tbody = table.querySelector("tbody");
+  thead.replaceChildren(); tbody.replaceChildren();
+  const items = run.items || [];
+  if (items.length) {
+    const cols = [...new Set(items.flatMap(it => Object.keys(it)))].slice(0, 12);
+    const htr = make("tr");
+    cols.forEach(c => htr.append(make("th", "", c)));
+    thead.append(htr);
+    for (const item of items.slice(0, 100)) {
+      const tr = make("tr");
+      cols.forEach(c => tr.append(make("td", "", String(item[c] ?? "").slice(0, 140))));
+      tbody.append(tr);
+    }
+  }
+  return run;
+}
+
+async function refreshCrawlerPage() {
+  const data = await api("/api/crawlers");
+  crawlerState.list = data.crawlers || [];
+  renderCrawlerLists();
+  if (!crawlerState.activeId && crawlerState.list.length) loadCrawlerIntoForm(crawlerState.list[0]);
+  else if (!crawlerState.activeId) loadCrawlerIntoForm(null);
+  await refreshCrawlerRuns();
+}
+
+function bindCrawlerEvents() {
+  $("crawler-new")?.addEventListener("click", () => loadCrawlerIntoForm(null));
+  $("crawler-refresh")?.addEventListener("click", () => refreshCrawlerPage().catch(e => showToast(e.message, true)));
+  $("cr-add-field")?.addEventListener("click", () => createCrawlerFieldRow($("cr-fields")));
+  $("cr-add-fl-field")?.addEventListener("click", () => createCrawlerFieldRow($("cr-fl-fields")));
+  $("cr-pag-mode")?.addEventListener("change", syncCrawlerConditionalUI);
+  $("cr-fl-enabled")?.addEventListener("change", syncCrawlerConditionalUI);
+  $("crawler-form")?.addEventListener("input", updateCrawlerJsonPreview);
+
+  const wirePick = (btnId, inputId) => {
+    $(btnId)?.addEventListener("click", () => {
+      const prof = (($("cr-profiles")?.value || "default").split(",")[0] || "default").trim();
+      runVisualPicker(prof, (picked) => {
+        if ($(inputId)) $(inputId).value = picked.css || picked.xpath;
+        updateCrawlerJsonPreview();
+        showToast(`Đã chọn: ${picked.css || picked.xpath}`);
+      });
+    });
+  };
+  wirePick("cr-pick-container", "cr-container");
+  wirePick("cr-pick-next", "cr-pag-selector");
+  wirePick("cr-pick-fl", "cr-fl-selector");
+
+  $("crawler-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const payload = collectCrawlerPayload();
+      const saved = payload.id
+        ? await api(`/api/crawlers/${encodeURIComponent(payload.id)}`, { method: "PUT", body: payload })
+        : await api("/api/crawlers", { method: "POST", body: payload });
+      crawlerState.activeId = saved.id;
+      showToast(`Đã lưu crawler "${saved.name}"`);
+      await refreshCrawlerPage();
+      loadCrawlerIntoForm(saved);
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  $("crawler-delete")?.addEventListener("click", async () => {
+    if (!crawlerState.activeId) return;
+    if (!confirm("Xóa crawler này?")) return;
+    await api(`/api/crawlers/${encodeURIComponent(crawlerState.activeId)}`, { method: "DELETE" });
+    crawlerState.activeId = null;
+    showToast("Đã xóa crawler");
+    await refreshCrawlerPage();
+  });
+
+  $("crawler-run")?.addEventListener("click", async () => {
+    try {
+      // Save latest form changes before running
+      const payload = collectCrawlerPayload();
+      const saved = payload.id
+        ? await api(`/api/crawlers/${encodeURIComponent(payload.id)}`, { method: "PUT", body: payload })
+        : await api("/api/crawlers", { method: "POST", body: payload });
+      crawlerState.activeId = saved.id;
+      const started = await api(`/api/crawlers/${encodeURIComponent(saved.id)}/run`, { method: "POST", body: {} });
+      crawlerState.activeRunId = started.id;
+      showToast(`Đang chạy crawler "${saved.name}"...`);
+      await refreshCrawlerPage();
+      if (crawlerState.pollTimer) clearInterval(crawlerState.pollTimer);
+      const poll = async () => {
+        const run = await loadCrawlerRunDetail(started.id);
+        await refreshCrawlerRuns();
+        if (run.status !== "running") {
+          clearInterval(crawlerState.pollTimer);
+          crawlerState.pollTimer = null;
+          showToast(run.status === "success" ? `Crawler xong: ${run.itemsCount} dòng` : `Crawler ${run.status}`, run.status === "error");
+        }
+      };
+      await poll();
+      crawlerState.pollTimer = setInterval(() => poll().catch(() => {}), 1500);
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  $("crawler-stop")?.addEventListener("click", async () => {
+    if (!crawlerState.activeRunId) return;
+    await api(`/api/crawler-runs/${encodeURIComponent(crawlerState.activeRunId)}/stop`, { method: "POST", body: {} });
+    showToast("Đã gửi lệnh dừng crawler");
+  });
+
+  for (const [btnId, fmt] of [["cr-export-csv", "csv"], ["cr-export-xlsx", "xlsx"], ["cr-export-json", "json"]]) {
+    $(btnId)?.addEventListener("click", () => {
+      if (!crawlerState.activeRunId) return;
+      window.open(`/api/crawler-runs/${encodeURIComponent(crawlerState.activeRunId)}/export?format=${fmt}`, "_blank");
+    });
+  }
 }
 
 async function init() {

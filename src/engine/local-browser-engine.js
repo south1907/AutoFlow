@@ -19,6 +19,23 @@ const { PageController } = require("./page-controller");
 
 const LOCAL_ENGINE = "chrome";
 
+function normalizeTags(input) {
+  if (!input) return [];
+  const raw = Array.isArray(input) ? input : String(input).split(/[,;\n]/);
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const t = String(item || "").trim().slice(0, 40);
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(t);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 function cookiesToNetscape(cookies = []) {
   const lines = [
     "# Netscape HTTP Cookie File",
@@ -82,8 +99,15 @@ class LocalBrowserEngine {
     this.settingsStore = settingsStore;
     this._connector = connector; // injectable for unit tests
     this._geoLookup = geoLookup; // injectable for unit tests
-    this.sessions = new Map(); // profileName -> { browser, controller, bridge, timer, launchedAt }
+    this.sessions = new Map(); // profileName -> { browser, controller, bridge, timer, launchedAt, expectedStop }
     this.launching = new Map(); // profileName -> Promise (prevent double launch races)
+    this.crashEvents = [];
+    this._recoveryTimestamps = new Map();
+    this._onCrash = null;
+  }
+
+  setCrashListener(fn) {
+    this._onCrash = typeof fn === "function" ? fn : null;
   }
 
   _getConnector() {
@@ -101,12 +125,17 @@ class LocalBrowserEngine {
     const isRunning = Boolean(session && session.browser);
     let extraArgs = [];
     try { extraArgs = JSON.parse(row.args_json || "[]"); } catch { extraArgs = []; }
+    let tags = [];
+    try { tags = normalizeTags(JSON.parse(row.tags_json || "[]")); } catch { tags = []; }
     const dataDir = this._profileDir(row.name);
-    const engine = row.engine || LOCAL_ENGINE;
+    const geo = readCachedGeo(dataDir);
+    let fp = null;
+    try {
+      fp = JSON.parse(fs.readFileSync(path.join(dataDir, "fingerprint.json"), "utf8"));
+    } catch {}
     const profile = {
       name: row.name,
-      engine,
-      remote_engine: row.remote_engine || null,
+      engine: LOCAL_ENGINE,
       os_type: row.os_type || "windows",
       os: row.os_type || "windows",
       proxy: row.proxy || "",
@@ -114,27 +143,29 @@ class LocalBrowserEngine {
       timezone: row.timezone || null,
       locale: row.locale || null,
       geo_auto: !row.timezone || !row.locale,
+      geo,
+      fingerprint_warnings: computeFingerprintWarnings({
+        profile: {
+          os_type: row.os_type || "windows",
+          proxy: row.proxy || "",
+          timezone: row.timezone || null
+        },
+        fp,
+        geo
+      }),
       headless: Boolean(row.headless),
       turnstile: Boolean(row.turnstile),
       restore_tabs: row.restore_tabs !== 0,
       executable_path: row.executable_path || "",
       args: extraArgs,
+      tags,
       data_dir: dataDir,
       is_running: isRunning,
       status: isRunning ? "running" : "stopped",
       created_at: row.created_at,
       updated_at: row.updated_at
     };
-    if (engine === LOCAL_ENGINE) {
-      const geo = readCachedGeo(dataDir);
-      let fp = null;
-      try {
-        fp = JSON.parse(fs.readFileSync(path.join(dataDir, "fingerprint.json"), "utf8"));
-      } catch {}
-      profile.geo = geo;
-      profile.fingerprint_warnings = computeFingerprintWarnings({ profile, fp, geo });
-      if (session?.effectiveGeo) profile.effective_geo = session.effectiveGeo;
-    }
+    if (session?.effectiveGeo) profile.effective_geo = session.effectiveGeo;
     return profile;
   }
 
@@ -182,8 +213,6 @@ class LocalBrowserEngine {
     if (this.getProfileSync(name)) {
       throw Object.assign(new Error(`Profile "${name}" đã tồn tại`), { status: 409 });
     }
-    const engine = body.engine && body.engine !== LOCAL_ENGINE ? String(body.engine) : LOCAL_ENGINE;
-    const remoteEngine = engine === LOCAL_ENGINE ? null : (body.remote_engine ? String(body.remote_engine) : null);
     const proxy = String(body.proxy || "").trim();
     if (proxy) parseProxy(proxy); // validate format
     const osType = normalizeOsType(body.os_type || body.os || hostOsType());
@@ -194,20 +223,20 @@ class LocalBrowserEngine {
     const restoreTabs = body.restore_tabs === false ? 0 : 1;
     const executablePath = String(body.executable_path || body.executablePath || "").trim().slice(0, 500);
     const args = Array.isArray(body.args) ? body.args.map(String).slice(0, 50) : [];
+    const tags = normalizeTags(body.tags);
     const now = new Date().toISOString();
 
     this.db.prepare(`
       INSERT INTO profiles(
-        name, engine, remote_engine, os_type, proxy, timezone, locale, headless, turnstile, restore_tabs,
-        executable_path, args_json, created_at, updated_at
+        name, engine, os_type, proxy, timezone, locale, headless, turnstile, restore_tabs,
+        executable_path, args_json, tags_json, created_at, updated_at
       ) VALUES(
-        @name, @engine, @remote_engine, @os_type, @proxy, @timezone, @locale, @headless, @turnstile, @restore_tabs,
-        @executable_path, @args_json, @created_at, @updated_at
+        @name, @engine, @os_type, @proxy, @timezone, @locale, @headless, @turnstile, @restore_tabs,
+        @executable_path, @args_json, @tags_json, @created_at, @updated_at
       )
     `).run({
       name,
-      engine,
-      remote_engine: remoteEngine,
+      engine: LOCAL_ENGINE,
       os_type: osType,
       proxy,
       timezone,
@@ -217,12 +246,13 @@ class LocalBrowserEngine {
       restore_tabs: restoreTabs,
       executable_path: executablePath,
       args_json: JSON.stringify(args),
+      tags_json: JSON.stringify(tags),
       created_at: now,
       updated_at: now
     });
 
     const created = this.getProfileSync(name);
-    if (engine === LOCAL_ENGINE) loadOrCreateFingerprint(this._profileDir(name), created);
+    loadOrCreateFingerprint(this._profileDir(name), created);
     return created;
   }
 
@@ -259,6 +289,7 @@ class LocalBrowserEngine {
       ? String(patch.executable_path ?? patch.executablePath ?? "").trim().slice(0, 500)
       : existing.executable_path;
     const args = Array.isArray(patch.args) ? patch.args.map(String).slice(0, 50) : existing.args;
+    const tags = patch.tags !== undefined ? normalizeTags(patch.tags) : existing.tags;
     const now = new Date().toISOString();
 
     if (nextName !== name) {
@@ -280,6 +311,7 @@ class LocalBrowserEngine {
         restore_tabs = @restore_tabs,
         executable_path = @executable_path,
         args_json = @args_json,
+        tags_json = @tags_json,
         updated_at = @updated_at
       WHERE name = @oldName
     `).run({
@@ -294,11 +326,12 @@ class LocalBrowserEngine {
       restore_tabs: restoreTabs,
       executable_path: executablePath,
       args_json: JSON.stringify(args),
+      tags_json: JSON.stringify(tags),
       updated_at: now
     });
 
     const updated = this.getProfileSync(nextName);
-    if (updated.engine === LOCAL_ENGINE) loadOrCreateFingerprint(this._profileDir(nextName), updated);
+    loadOrCreateFingerprint(this._profileDir(nextName), updated);
     return updated;
   }
 
@@ -433,9 +466,11 @@ class LocalBrowserEngine {
 
   async _applyPageOverrides(page, fp) {
     if (!page || page.isClosed()) return;
-    try {
-      await page.evaluateOnNewDocument(fingerprintInjectionFn, fp);
-    } catch {}
+    if (fp.needsJsInjection) {
+      try {
+        await page.evaluateOnNewDocument(fingerprintInjectionFn, fp);
+      } catch {}
+    }
     if (fp.overrideUserAgent && fp.userAgent) {
       try {
         await page.setUserAgent(fp.userAgent, fp.userAgentMetadata);
@@ -443,19 +478,23 @@ class LocalBrowserEngine {
         try { await page.setUserAgent(fp.userAgent); } catch {}
       }
     }
-    try {
-      const cdp = await page.createCDPSession();
+    if (fp.timezone || fp.locale) {
       try {
+        // Keep the CDP session attached for the lifetime of the page: detaching
+        // a CDP session in Chromium immediately reverts Emulation.* overrides
+        // (which caused navigator.language and Intl locale to disagree).
+        const cdp = await page.createCDPSession();
         if (fp.timezone) {
           await cdp.send("Emulation.setTimezoneOverride", { timezoneId: fp.timezone }).catch(() => {});
         }
         if (fp.locale) {
           await cdp.send("Emulation.setLocaleOverride", { locale: fp.locale }).catch(() => {});
         }
-      } finally {
-        await cdp.detach().catch(() => {});
-      }
-    } catch {}
+        if (typeof page.once === "function") {
+          page.once("close", () => { cdp.detach().catch(() => {}); });
+        }
+      } catch {}
+    }
   }
 
   /** Read real UA + UA-CH from the launched binary (before any override). */
@@ -485,7 +524,7 @@ class LocalBrowserEngine {
       profileDir: this._profileDir(name),
       ...(this._geoLookup ? { lookup: this._geoLookup } : {})
     });
-    const fp = profile.engine === LOCAL_ENGINE ? loadOrCreateFingerprint(this._profileDir(name), profile) : null;
+    const fp = loadOrCreateFingerprint(this._profileDir(name), profile);
     return {
       name,
       proxy: profile.proxy_masked || "",
@@ -505,12 +544,6 @@ class LocalBrowserEngine {
   async launch(name, signal = null, overrides = {}) {
     if (signal?.aborted) throw new Error("Đã dừng flow");
     const profile = await this.getProfile(name);
-    if (profile.engine !== LOCAL_ENGINE) {
-      throw Object.assign(
-        new Error(`Profile "${name}" dùng engine ${profile.engine}; chức năng này chỉ hỗ trợ Local Chrome`),
-        { status: 400 }
-      );
-    }
     if (this.sessions.has(name)) {
       return { success: true, alreadyRunning: true, name, message: `Profile "${name}" đã chạy` };
     }
@@ -698,7 +731,8 @@ class LocalBrowserEngine {
         ip: effectiveGeo.geo?.ip || null,
         country_code: effectiveGeo.geo?.country_code || null
       },
-      launchedAt: new Date().toISOString()
+      launchedAt: new Date().toISOString(),
+      expectedStop: false
     };
     this.sessions.set(name, session);
 
@@ -707,6 +741,29 @@ class LocalBrowserEngine {
       const current = this.sessions.get(name);
       if (current === session) this.sessions.delete(name);
       if (bridge) bridge.close().catch(() => {});
+      if (!session.expectedStop) {
+        const event = { profile: name, at: new Date().toISOString(), recovered: false };
+        this.crashEvents.unshift(event);
+        if (this.crashEvents.length > 50) this.crashEvents.length = 50;
+        const autoRecover = Boolean(this.settingsStore?.raw?.()?.autoRecoverCrash);
+        if (autoRecover) {
+          const now = Date.now();
+          const recent = (this._recoveryTimestamps.get(name) || []).filter((t) => now - t < 5 * 60 * 1000);
+          if (recent.length < 2) {
+            recent.push(now);
+            this._recoveryTimestamps.set(name, recent);
+            event.recovered = true;
+            setTimeout(() => {
+              if (!this.sessions.has(name) && this.getProfileSync(name)) {
+                this.launch(name).catch(() => {});
+              }
+            }, 1500);
+          }
+        }
+        if (this._onCrash) {
+          try { this._onCrash(event); } catch {}
+        }
+      }
     });
 
     return {
@@ -729,6 +786,7 @@ class LocalBrowserEngine {
     if (!session) {
       return { success: true, name, message: `Profile "${name}" chưa chạy` };
     }
+    session.expectedStop = true;
     clearInterval(session.timer);
     // Snapshot cookies + tabs before shutting down
     try {
@@ -763,7 +821,53 @@ class LocalBrowserEngine {
     return { success: true, stopped: names };
   }
 
-  // --- Page control contract (matching FoxProfileClient) ---
+  async tileWindows({ names = null, cols = 0, screenWidth = 1440, screenHeight = 900, gap = 8 } = {}) {
+    const activeNames = Array.isArray(names) && names.length
+      ? names.filter((n) => this.sessions.has(n))
+      : [...this.sessions.keys()];
+    if (!activeNames.length) return { ok: true, count: 0, arranged: [] };
+    const count = activeNames.length;
+    const gridCols = cols > 0 ? Math.min(cols, count) : Math.ceil(Math.sqrt(count));
+    const gridRows = Math.ceil(count / gridCols);
+    const sw = Math.max(800, Number(screenWidth) || 1440);
+    const sh = Math.max(600, Number(screenHeight) || 900);
+    const g = Math.max(0, Number(gap) || 8);
+    const cellW = Math.max(360, Math.floor((sw - g * (gridCols + 1)) / gridCols));
+    const cellH = Math.max(300, Math.floor((sh - 40 - g * (gridRows + 1)) / gridRows));
+    const arranged = [];
+
+    for (let i = 0; i < activeNames.length; i++) {
+      const name = activeNames[i];
+      const session = this.sessions.get(name);
+      if (!session) continue;
+      const col = i % gridCols;
+      const row = Math.floor(i / gridCols);
+      const bounds = {
+        left: g + col * (cellW + g),
+        top: 28 + g + row * (cellH + g),
+        width: cellW,
+        height: cellH,
+        windowState: "normal"
+      };
+      try {
+        const page = await session.controller.activePage();
+        if (!page) continue;
+        const cdp = await page.createCDPSession();
+        try {
+          const { windowId } = await cdp.send("Browser.getWindowForTarget");
+          await cdp.send("Browser.setWindowBounds", { windowId, bounds });
+          arranged.push({ name, bounds, ok: true });
+        } finally {
+          await cdp.detach().catch(() => {});
+        }
+      } catch (err) {
+        arranged.push({ name, bounds, ok: false, error: err.message });
+      }
+    }
+    return { ok: true, count: arranged.filter((a) => a.ok).length, grid: { cols: gridCols, rows: gridRows }, arranged };
+  }
+
+  // --- Page control contract ---
 
   getController(name) {
     const session = this.sessions.get(name);

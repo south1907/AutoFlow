@@ -804,9 +804,7 @@ class FlowRunner {
         await pause(300, signal);
       }
     }
-    // FoxProfile may still be downloading/booting its browser after launch returns;
-    // keep polling until the page API answers (Local Chrome is ready immediately).
-    const readyDeadline = Date.now() + 180_000;
+    const readyDeadline = Date.now() + 30_000;
     while (true) {
       try {
         await this.client.page(profile, "GET", "/tabs", undefined, signal);
@@ -814,7 +812,7 @@ class FlowRunner {
       } catch (error) {
         const starting = [409, 425, 503].includes(error.status) || /still starting|not ready|starting/i.test(error.message || "");
         if (!starting || Date.now() > readyDeadline) throw error;
-        await pause(1000, signal);
+        await pause(500, signal);
       }
     }
   }
@@ -861,11 +859,27 @@ class FlowRunner {
         entry.status = "success";
         return entry.result;
       }
-      const result = await executeStep(this.client, run.profile, step, signal, context, {
-        filesRoot: this.filesRoot,
-        storageStore: this.storageStore,
-        runner: this
-      });
+      const maxRetries = Math.max(0, Math.min(10, Number(step.stepRetryCount) || 0));
+      const retryDelay = Math.max(0, Math.min(60_000, Number(step.stepRetryDelayMs) || 1000));
+      let attempt = 0;
+      let result;
+      while (true) {
+        try {
+          result = await executeStep(this.client, run.profile, step, signal, context, {
+            filesRoot: this.filesRoot,
+            storageStore: this.storageStore,
+            runner: this
+          });
+          break;
+        } catch (stepErr) {
+          if (signal.aborted || stepErr?.code === "WORKFLOW_STOP" || attempt >= maxRetries) {
+            throw stepErr;
+          }
+          attempt += 1;
+          entry.retries = attempt;
+          if (retryDelay > 0) await pause(retryDelay, signal);
+        }
+      }
       entry.result = result === undefined ? null : result;
       entry.status = "success";
       context.steps[step.id] = result;
@@ -877,6 +891,15 @@ class FlowRunner {
       if (step.delay > 0) await pause(step.delay, signal);
       return result;
     } catch (error) {
+      if (step.continueOnError && !signal.aborted && error?.code !== "WORKFLOW_STOP") {
+        entry.status = "skipped";
+        entry.error = error.message;
+        entry.continuedOnError = true;
+        const fallbackRes = { error: error.message, continuedOnError: true };
+        entry.result = fallbackRes;
+        context.steps[step.id] = fallbackRes;
+        return fallbackRes;
+      }
       entry.status = signal.aborted ? "cancelled" : "error";
       entry.error = error.message;
       throw error;
@@ -1152,6 +1175,51 @@ class FlowRunner {
       run.status = finalStatus;
       run.finishedAt = new Date().toISOString();
       this.persist(run);
+      if (this.onRunFinished && (finalStatus === "success" || finalStatus === "error")) {
+        try { this.onRunFinished(run); } catch {}
+      }
+    }
+  }
+
+  setRunFinishedListener(fn) {
+    this.onRunFinished = typeof fn === "function" ? fn : null;
+  }
+
+  async runStepDirect(profile, step, { variables = {} } = {}) {
+    if (typeof profile !== "string" || !profile.trim()) throw new Error("Chọn profile trước khi chạy thử");
+    if (!step || typeof step !== "object" || !step.type) throw new Error("Thiếu thông tin bước cần chạy thử");
+    if (LOOP_TYPES.has(step.type) || REENTRANT_LOOP_TYPES.has(step.type) || ["blocks_group", "block_package", "loop_breakpoint"].includes(step.type)) {
+      throw new Error("Node điều khiển/nhóm cần chạy thử bằng chạy flow tới breakpoint");
+    }
+    const t0 = Date.now();
+    const controller = new AbortController();
+    const storage = this.storageProvider ? this.storageProvider() : {};
+    const { common, social } = this.resolveSocialBundle(profile);
+    const context = buildContext({ variables: {} }, { profile, variables, storage, common, social });
+    await this.ensureBrowser(profile, controller.signal);
+    const input = redactDebugValue(step.type === "js_code" ? step : deepSubstitute(step, context));
+    try {
+      const result = await executeStep(this.client, profile, step, controller.signal, context, {
+        filesRoot: this.filesRoot, storageStore: this.storageStore, runner: this
+      });
+      return {
+        ok: true,
+        type: step.type,
+        elapsedMs: Date.now() - t0,
+        input,
+        output: redactDebugValue(result),
+        variables: redactDebugValue(context.variables)
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        type: step.type,
+        elapsedMs: Date.now() - t0,
+        input,
+        output: null,
+        error: error.message,
+        variables: redactDebugValue(context.variables)
+      };
     }
   }
 
