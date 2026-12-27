@@ -32,11 +32,16 @@ const {
   assertFlowSocialReady
 } = require("../../core/social-accounts");
 const { LocalBrowserEngine } = require("../../engine/local-browser-engine");
+const { ProxyManager } = require("../../engine/proxy-manager");
 const { CrawlerStore, CrawlerEngine, exportCrawlerItems } = require("../../core/crawler");
 const { Notifier } = require("../../core/notifier");
 const { buildAnalyticsSummary } = require("../../core/analytics");
 const { startPicker, pollPicker, stopPicker } = require("../../core/picker");
 const { listTemplates, getTemplate } = require("../../core/templates");
+const { CryptoVault } = require("../../core/crypto-vault");
+const { WebhookStore, executeWebhookTrigger } = require("../../core/webhooks");
+const { exportWorkspaceBackup, restoreWorkspaceBackup } = require("../../core/backup");
+const { validateCron } = require("../../core/cron");
 
 const projectRoot = path.resolve(__dirname, "../../..");
 const publicDir = path.join(projectRoot, "public");
@@ -76,6 +81,18 @@ function sendFile(res, file, method = "GET") {
   res.end(method === "HEAD" ? undefined : bytes);
 }
 
+async function readRawBuffer(req, limitBytes = 60_000_000) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > limitBytes) throw Object.assign(new Error("Dữ liệu quá lớn"), { status: 413 });
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function readJson(req) {
   let raw = "";
   for await (const chunk of req) {
@@ -90,15 +107,21 @@ async function readJson(req) {
 function createAppContext(options = {}) {
   const dataDir = options.dataDir || defaultDataDir();
   const db = options.db || openDatabase(dataDir);
-  const settings = options.settings || new SettingsStore(db);
+  const vault = options.vault || new CryptoVault({ dataDir });
+  const settings = options.settings || new SettingsStore(db, { vault });
   const raw = settings.raw();
   const store = options.store || new FlowStore(db);
-  const proxies = options.proxies || new ProxyStore(db);
+  const proxies = options.proxies || new ProxyStore(db, { vault });
+  const proxyManager = options.proxyManager || new ProxyManager({
+    proxyStore: proxies,
+    ...(options.proxyChecker ? { checker: options.proxyChecker } : {})
+  });
   const storage = options.storage || new StorageStore(db);
   const logs = options.logs || new LogStore(db);
   if (typeof logs.recoverInterrupted === "function") logs.recoverInterrupted();
   const schedules = options.schedules || new ScheduleStore(db);
   const extensions = options.extensions || new ExtensionStore(db);
+  const webhookStore = options.webhookStore || new WebhookStore(db, { vault });
   const filesRoot = options.filesRoot || path.join(dataDir, "files");
   fs.mkdirSync(filesRoot, { recursive: true });
 
@@ -107,6 +130,8 @@ function createAppContext(options = {}) {
     dataDir,
     extensionStore: extensions,
     settingsStore: settings,
+    vault,
+    proxyManager,
     connector: options.connector,
     geoLookup: options.geoLookup
   });
@@ -126,7 +151,6 @@ function createAppContext(options = {}) {
   runner.setFilesRoot(filesRoot);
   runner.setFlowResolver((id) => store.get(id));
 
-  const scheduler = options.scheduler || new Scheduler({ scheduleStore: schedules, flowStore: store, runner });
   const notifier = options.notifier || new Notifier(settings);
   const crawlerStore = options.crawlerStore || new CrawlerStore(db);
   const crawlerEngine = options.crawlerEngine || new CrawlerEngine({
@@ -135,6 +159,13 @@ function createAppContext(options = {}) {
     storageStore: storage,
     onRunFinished: (run) => notifier.notifyCrawlerFinished(run)
   });
+  const scheduler = options.scheduler || new Scheduler({
+    scheduleStore: schedules,
+    flowStore: store,
+    runner,
+    crawlerStore,
+    crawlerEngine
+  });
   if (typeof runner.setRunFinishedListener === "function") {
     runner.setRunFinishedListener((run) => notifier.notifyRunFinished(run));
   }
@@ -142,15 +173,20 @@ function createAppContext(options = {}) {
     client.setCrashListener((event) => notifier.notifyCrash(event));
   }
   return {
-    dataDir, db, filesRoot, settings, client, store, proxies, storage, logs, schedules, extensions, runner, scheduler, notifier, crawlerStore, crawlerEngine
+    dataDir, db, filesRoot, vault, settings, client, store, proxies, proxyManager,
+    storage, logs, schedules, extensions, webhookStore, runner, scheduler, notifier, crawlerStore, crawlerEngine
   };
 }
 
 function createServer(options = {}) {
   const ctx = createAppContext(options);
-  const { settings, client, store, proxies, storage, logs, schedules, extensions, runner, scheduler, notifier, crawlerStore, crawlerEngine, dataDir, db, filesRoot } = ctx;
+  const {
+    vault, settings, client, store, proxies, proxyManager, storage, logs,
+    schedules, extensions, webhookStore, runner, scheduler, notifier,
+    crawlerStore, crawlerEngine, dataDir, db, filesRoot
+  } = ctx;
   if (options.autoScheduler !== false) scheduler.start();
-  const developerApi = options.developerApi || createDeveloperApi({ client, store, runner, dataDir, db });
+  const developerApi = options.developerApi || createDeveloperApi({ client, store, runner, dataDir, db, vault });
   const recordingSessions = new Map();
   ctx.developerApi = developerApi;
 
@@ -176,10 +212,33 @@ function createServer(options = {}) {
       res.writeHead(204, {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization",
+        "Access-Control-Allow-Headers": "Content-Type, Authorization, X-AutoFlow-Secret, X-AutoFlow-Signature",
         "Access-Control-Max-Age": "86400"
       });
       return res.end();
+    }
+
+    // --- Public Inbound Webhook Triggers (per-hook Secret / HMAC-SHA256 auth) ---
+    const hookMatch = pathname.match(/^\/api\/hooks\/([^/]+)$/);
+    if (hookMatch && (req.method === "POST" || req.method === "GET")) {
+      try {
+        const slug = decodeURIComponent(hookMatch[1]);
+        const webhook = webhookStore.getBySlug(slug);
+        if (!webhook) return json(res, 404, { ok: false, error: `Không tìm thấy webhook "${slug}"` });
+        const rawBuf = req.method === "POST" ? await readRawBuffer(req, 10_000_000) : Buffer.alloc(0);
+        const rawBody = rawBuf.toString("utf8");
+        let parsedBody = {};
+        if (rawBody.trim()) {
+          try { parsedBody = JSON.parse(rawBody); } catch { parsedBody = { raw: rawBody }; }
+        }
+        const out = await executeWebhookTrigger({
+          webhook, rawBody, parsedBody, req, url,
+          store, runner, crawlerStore, crawlerEngine, meta: developerApi.meta, webhookStore
+        });
+        return json(res, out.status, out.body);
+      } catch (err) {
+        return json(res, err.status || 400, { ok: false, error: err.message });
+      }
     }
 
     if (apiToken && pathname.startsWith("/api/") && pathname !== "/api/health" && pathname !== "/api/status") {
@@ -312,6 +371,96 @@ function createServer(options = {}) {
         return json(res, 200, await notifier.sendTest());
       }
 
+      // --- Security Vault (AES-256-GCM) ---
+      if (pathname === "/api/security/vault-status" && req.method === "GET") {
+        return json(res, 200, vault.inspectDatabase(db));
+      }
+      if (pathname === "/api/security/encrypt-existing" && req.method === "POST") {
+        return json(res, 200, vault.encryptExistingDatabase(db));
+      }
+
+      // --- Workspace Backup & Restore (.zip) ---
+      if (pathname === "/api/backup/export" && req.method === "GET") {
+        const includeFiles = url.searchParams.get("includeFiles") !== "0";
+        const includeProfileMeta = url.searchParams.get("includeProfileMeta") !== "0";
+        const includeKey = url.searchParams.get("includeKey") === "1";
+        const exported = await exportWorkspaceBackup({
+          db, dataDir, filesRoot, appVersion: appVersion.version,
+          includeFiles, includeProfileMeta, includeKey
+        });
+        res.writeHead(200, {
+          "Content-Type": "application/zip",
+          "Content-Length": exported.buffer.length,
+          "Content-Disposition": `attachment; filename="${exported.filename}"`,
+          "Cache-Control": "no-store"
+        });
+        return res.end(exported.buffer);
+      }
+      if (pathname === "/api/backup/restore" && req.method === "POST") {
+        const ct = String(req.headers["content-type"] || "").toLowerCase();
+        let zipBuffer;
+        let restoreFiles = url.searchParams.get("restoreFiles") !== "0";
+        let restoreProfileMeta = url.searchParams.get("restoreProfileMeta") !== "0";
+        if (ct.includes("application/json")) {
+          const body = await readJson(req);
+          if (!body.contentBase64) return json(res, 400, { ok: false, error: "Thiếu contentBase64" });
+          zipBuffer = Buffer.from(String(body.contentBase64), "base64");
+          if (body.restoreFiles !== undefined) restoreFiles = body.restoreFiles !== false;
+          if (body.restoreProfileMeta !== undefined) restoreProfileMeta = body.restoreProfileMeta !== false;
+        } else {
+          zipBuffer = await readRawBuffer(req, 80_000_000);
+        }
+        const restored = await restoreWorkspaceBackup({
+          buffer: zipBuffer,
+          db,
+          dataDir,
+          filesRoot,
+          client,
+          developerMeta: developerApi.meta,
+          restoreFiles,
+          restoreProfileMeta
+        });
+        return json(res, 200, restored);
+      }
+
+      // --- Cron Validator ---
+      if (pathname === "/api/cron/validate" && req.method === "POST") {
+        const body = await readJson(req);
+        return json(res, 200, validateCron(body.cron || ""));
+      }
+
+      // --- Inbound Webhook Triggers CRUD ---
+      if (pathname === "/api/webhooks") {
+        if (req.method === "GET") return json(res, 200, { webhooks: webhookStore.list() });
+        if (req.method === "POST") return json(res, 201, webhookStore.save(await readJson(req)));
+      }
+      const whRotate = pathname.match(/^\/api\/webhooks\/([a-zA-Z0-9-]+)\/rotate-secret$/);
+      if (whRotate && req.method === "POST") {
+        const updated = webhookStore.rotateSecret(whRotate[1]);
+        return updated ? json(res, 200, updated) : json(res, 404, { error: "Không tìm thấy webhook" });
+      }
+      const whLogs = pathname.match(/^\/api\/webhooks\/([a-zA-Z0-9-]+)\/logs$/);
+      if (whLogs && req.method === "GET") {
+        const existing = webhookStore.get(whLogs[1]);
+        if (!existing) return json(res, 404, { error: "Không tìm thấy webhook" });
+        return json(res, 200, { webhook: existing, logs: webhookStore.listLogs(whLogs[1], Number(url.searchParams.get("limit")) || 50) });
+      }
+      const whMatch = pathname.match(/^\/api\/webhooks\/([a-zA-Z0-9-]+)$/);
+      if (whMatch) {
+        const id = whMatch[1];
+        if (req.method === "GET") {
+          const item = webhookStore.get(id, { includeSecret: url.searchParams.get("reveal") === "1" });
+          return item ? json(res, 200, item) : json(res, 404, { error: "Không tìm thấy webhook" });
+        }
+        if (req.method === "PUT") {
+          const updated = webhookStore.save(await readJson(req), id);
+          return updated ? json(res, 200, updated) : json(res, 404, { error: "Không tìm thấy webhook" });
+        }
+        if (req.method === "DELETE") {
+          return webhookStore.delete(id) ? json(res, 200, { ok: true }) : json(res, 404, { error: "Không tìm thấy webhook" });
+        }
+      }
+
       // --- Visual Element Picker ---
       if (pathname === "/api/picker/start" && req.method === "POST") {
         const body = await readJson(req);
@@ -361,6 +510,12 @@ function createServer(options = {}) {
       const crawlerRunMatch = pathname.match(/^\/api\/crawlers\/([^/]+)\/run$/);
       if (crawlerRunMatch && req.method === "POST") {
         return json(res, 202, crawlerEngine.start(decodeURIComponent(crawlerRunMatch[1])));
+      }
+      const crawlerSeenMatch = pathname.match(/^\/api\/crawlers\/([^/]+)\/seen$/);
+      if (crawlerSeenMatch && req.method === "DELETE") {
+        const id = decodeURIComponent(crawlerSeenMatch[1]);
+        if (!crawlerStore.get(id)) return json(res, 404, { error: "Không tìm thấy crawler" });
+        return json(res, 200, { ok: true, cleared: crawlerStore.clearSeen(id) });
       }
       const crawlerMatch = pathname.match(/^\/api\/crawlers\/([^/]+)$/);
       if (crawlerMatch) {
@@ -610,6 +765,11 @@ function createServer(options = {}) {
       if (ipCheckMatch && req.method === "GET") {
         return json(res, 200, await client.ipCheck(decodeURIComponent(ipCheckMatch[1])));
       }
+      const rotateProxyMatch = pathname.match(/^\/api\/profiles\/([^/]+)\/rotate-proxy$/);
+      if (rotateProxyMatch && req.method === "POST") {
+        const body = await readJson(req).catch(() => ({}));
+        return json(res, 200, await client.rotateProxy(decodeURIComponent(rotateProxyMatch[1]), body || {}));
+      }
       const profileAction = pathname.match(/^\/api\/profiles\/([^/]+)\/(launch|stop|fingerprint|cookies)$/);
       if (profileAction) {
         const name = decodeURIComponent(profileAction[1]);
@@ -683,6 +843,10 @@ function createServer(options = {}) {
         }
         if (req.method === "DELETE") return json(res, proxies.delete(id) ? 200 : 404, { success: true });
       }
+      if (pathname === "/api/proxies/check-all" && req.method === "POST") {
+        const body = await readJson(req).catch(() => ({}));
+        return json(res, 200, await proxyManager.checkAll({ concurrency: body?.concurrency || 5 }));
+      }
       if (pathname === "/api/proxies/check" && req.method === "POST") {
         const body = await readJson(req);
         const value = body.value || body.proxy;
@@ -692,8 +856,8 @@ function createServer(options = {}) {
           geo = { ip: check.ip, country: check.country, country_code: check.country_code, city: check.city, timezone: check.timezone, isp: check.isp };
         }
         if (body.id) {
-          const current = proxies.all().find((item) => item.id === body.id);
-          if (current) proxies.put({ ...current, lastCheck: { at: new Date().toISOString(), check, geo } }, body.id);
+          if (check.ok) proxyManager.reportSuccess(body.id, check.latency_ms, geo);
+          else proxyManager.reportFailure(body.id, check.error || "Proxy lỗi");
         }
         return json(res, 200, { check, geo });
       }
@@ -798,9 +962,14 @@ function createServer(options = {}) {
         if (req.method === "GET") return json(res, 200, { schedules: schedules.all() });
         if (req.method === "POST") {
           const body = await readJson(req);
-          const flow = store.get(body.flowId);
-          if (!flow) return json(res, 400, { error: "Không tìm thấy flow cho lịch" });
-          if (body.enabled !== false) assertFlowSocialReady(flow, body.profiles, developerApi.meta);
+          if (body.targetType === "crawler") {
+            const crawler = crawlerStore.get(body.crawlerId);
+            if (!crawler) return json(res, 400, { error: "Không tìm thấy crawler cho lịch" });
+          } else {
+            const flow = store.get(body.flowId);
+            if (!flow) return json(res, 400, { error: "Không tìm thấy flow cho lịch" });
+            if (body.enabled !== false) assertFlowSocialReady(flow, body.profiles, developerApi.meta);
+          }
           return json(res, 201, schedules.put(body));
         }
       }
@@ -809,9 +978,14 @@ function createServer(options = {}) {
         const id = scheduleMatch[1];
         if (req.method === "PUT") {
           const body = await readJson(req);
-          const flow = store.get(body.flowId);
-          if (!flow) return json(res, 400, { error: "Không tìm thấy flow cho lịch" });
-          if (body.enabled !== false) assertFlowSocialReady(flow, body.profiles, developerApi.meta);
+          if (body.targetType === "crawler") {
+            const crawler = crawlerStore.get(body.crawlerId);
+            if (!crawler) return json(res, 400, { error: "Không tìm thấy crawler cho lịch" });
+          } else {
+            const flow = store.get(body.flowId);
+            if (!flow) return json(res, 400, { error: "Không tìm thấy flow cho lịch" });
+            if (body.enabled !== false) assertFlowSocialReady(flow, body.profiles, developerApi.meta);
+          }
           const result = schedules.put(body, id);
           return result ? json(res, 200, result) : json(res, 404, { error: "Không tìm thấy lịch" });
         }

@@ -1,35 +1,42 @@
-# AutoFlow v2 — Standalone Chrome Automation Studio
+# AutoFlow v3.0 — Standalone Chrome Automation Studio
 
-Ứng dụng điều khiển đa profile Chrome anti-detect & dựng workflow tự động hóa chạy **độc lập** bằng Node.js (không cần FoxProfile, không cần Electron).
+Ứng dụng điều khiển đa profile Chrome anti-detect, dựng workflow tự động hóa trực quan & Visual Crawler chạy **độc lập** bằng Node.js (không cần FoxProfile, không cần Electron).
 
-## Điểm nổi bật sau khi nâng cấp (v2.0)
+## Điểm nổi bật (v2.0 → v3.0)
 
-- **Local Chrome Multi-Profile Engine (`puppeteer-real-browser`)**:
-  - Nhiều profile Chrome độc lập (`data/profiles/<name>/user-data/`), chạy song song nhiều luồng.
-  - **Proxy Bridge nội bộ**: hỗ trợ `http`, `https`, `socks5` có username/password không hiện hộp thoại đăng nhập, cộng thêm kiểm tra kết nối & GeoIP trực tiếp.
-  - **Device Fingerprint nhất quán**: tạo & lưu `fingerprint.json` theo từng profile (OS Windows/macOS/Linux, User-Agent + UA-CH metadata, screen, WebGL, timezone, locale).
-  - **Cookies & Session**: xuất/nhập Cookies (JSON & Netscape), tự lưu và khôi phục tab phiên trước (`tabs.json`).
-  - **Chrome Extensions**: đăng ký thư mục unpacked extension và tự nạp qua `--load-extension=` theo từng profile.
-- **Visual Workflow Studio (~80 node)**:
-  - Canvas kéo-thả, zoom/pan, auto-layout, nối cổng nhánh (`true`/`false`), vòng lặp re-entrant (`while_loop`, `repeat_task`, `loop_data`, `loop_elements` + `loop_breakpoint`).
-  - Expression engine: `{{variables.*}}`, `{{loopData.*}}`, `{{storage.*}}`, `{{common.*}}`, `{{social.*}}`, `{{$date}}`, `{{$randint}}`, `{{$randData}}`, `{{$getOTP}}`, `{{!!js}}`.
-  - Hỗ trợ xuất/nhập workflow JSON và node **Chạy JS (Node)** (`js_code`) hỗ trợ `RefData`/`SetVariable`/`NextBlock`.
-  - Debug theo bước, breakpoint (`Tiếp tục` / `Bước tiếp`), chạy batch nhiều profile song song, ghi thao tác trang (`◎ Ghi trang`).
-- **Lưu trữ SQLite bền vững (`data/autoflow.sqlite`)**:
-  - Profiles, Workflows, Proxies, Social Accounts (Gmail/Facebook/TikTok/Instagram/Threads/Pinterest), Storage tables, Schedules (interval & cron 5 trường + retry backoff + catch-up), Logs lịch sử chạy, Extensions.
-- **Browser Live Inspector (`/browser`)**: điều khiển trực tiếp Chrome profile, quét DOM/XPath, click/nhập/scroll/lấy HTML, chụp ảnh màn hình.
-- **Developer API v2 + OpenAPI (`/api-docs`) + Tương thích ngược AutoFlow v1**:
-  - Giữ nguyên port `3750` (đổi qua `PORT` hoặc `AUTOFLOW_PORT`) và `scripts/start.sh`, `stop.sh`, `status.sh`.
-  - Giữ tương thích toàn bộ API cũ: `GET /api/status`, `/api/browser/*`, `POST /api/flow/run`, `POST /api/scripts/execute/:flowId`.
+### 1. Local Chrome Multi-Profile Engine & Anti-Detect
+- **Đa profile độc lập (`puppeteer-real-browser`)**: lưu trong `data/profiles/<name>/user-data/`, chạy song song nhiều luồng, gắn tags, import/export, xếp lưới cửa sổ Chrome (`⊞ Xếp cửa sổ`), tự phục hồi khi crash.
+- **Timezone/locale tự theo IP proxy**: để trống Timezone/Locale khi tạo profile → AutoFlow tra IP thoát (lưu `geo.json`), đặt `TZ` cho cả tiến trình Chrome và CDP `Emulation.setTimezoneOverride` / `setLocaleOverride`, kèm chặn WebRTC lộ IP thật (`disable_non_proxied_udp`).
+- **Hành vi người thật (v3.0)**:
+  - Quỹ đạo chuột **đường cong cubic Bézier** có gia tốc Fitts, jitter vi mô, overshoot nhẹ và click ngẫu nhiên trong vùng 30–70% phần tử.
+  - Gõ phím tốc độ biến thiên tự nhiên (tạm nghỉ sau dấu câu, tùy chọn mô phỏng gõ nhầm QWERTY + `Backspace`).
+  - Cuộn trang quán tính nhiều nhịp ease-out. Bật từng node hoặc bật mặc định theo profile (`human_mode`).
+- **Proxy Bridge, Health Monitor & Hot-Rotate (v3.0)**:
+  - Hỗ trợ `http`, `https`, `socks5` có username/password không hiện popup qua `ProxyBridge` nội bộ.
+  - Kiểm tra sức khỏe hàng loạt (`POST /api/proxies/check-all`), **Circuit Breaker** đưa proxy chết vào cooldown, và **xoay Proxy nóng (hot-swap)** ngay trên `ProxyBridge` mà không cần đóng Chrome (`POST /api/profiles/:name/rotate-proxy`, cờ `auto_rotate_proxy`).
+- **Bảo mật Credentials AES-256-GCM Vault (v3.0)**:
+  - Mã hoá dữ liệu nhạy cảm lưu trong SQLite (`profiles.proxy`, `proxies.value`, mật khẩu Social Accounts, Telegram/Discord/Webhook tokens, `webhooks.secret`).
+  - Dùng `AUTOFLOW_ENCRYPTION_KEY` hoặc tự sinh khóa 32-byte tại `data/.autoflow.key` (quyền `0600`); tương thích ngược plaintext cũ và có nút mã hoá lại toàn bộ trong **Settings**.
 
-## Anti-detect (v2.1)
+### 2. Visual Workflow Studio (~85 node)
+- **Canvas kéo-thả**: zoom/pan, auto-layout, nối cổng nhánh (`true`/`false`), vòng lặp re-entrant (`while_loop`, `repeat_task`, `loop_data`, `loop_elements` + `loop_breakpoint`), mẫu workflow sẵn có, test từng bước, Visual Element Picker, ghi thao tác trang (`◎ Ghi trang`).
+- **Sub-workflow hoàn chỉnh (v3.0)**: `execute_workflow` hỗ trợ dropdown chọn workflow con, `inputMapping`, `outputMapping`, `isolateVariables` và chống đệ quy vòng lặp (`A → B → A`, tối đa 8 cấp).
+- **Nhánh bắt lỗi Try/Catch (v3.0)**: bật cổng ra `error` (màu đỏ nét đứt trên canvas) cho mọi node hành động — khi lỗi sẽ gán `variables.$lastError` (và biến tùy chọn) rồi rẽ nhánh xử lý lỗi thay vì dừng cả flow, kèm node `throw_error`.
+- **Network / XHR-API Sniffer & Resource Blocker (v3.0)**:
+  - `resource_block`: chặn ảnh, font, media, CSS hoặc URL tracker để tăng tốc gấp 2–4 lần.
+  - `network_sniffer` & `wait_response`: bắt trực tiếp JSON từ XHR/Fetch response mà không cần parse DOM.
+- **Expression engine**: `{{variables.*}}`, `{{loopData.*}}`, `{{storage.*}}`, `{{common.*}}`, `{{social.*}}`, `{{$date}}`, `{{$randint}}`, `{{$randData}}`, `{{$getOTP}}`, `{{!!js}}`.
 
-- **Timezone/locale tự theo IP proxy**: để trống Timezone/Locale khi tạo profile → lúc mở, AutoFlow tra IP thoát của proxy (lưu `geo.json`, dùng lại nếu lần tra sau lỗi) và đặt timezone theo IP, locale theo quốc gia. Không có proxy → theo máy. Giá trị ghim tay luôn được ưu tiên (có cảnh báo nếu lệch IP). Nút **⌖ Check IP** trên mỗi profile.
-- **Timezone cho cả tiến trình Chrome** (biến `TZ`), nên Web Worker cũng khớp, không chỉ trang chính.
-- **Chặn WebRTC lộ IP thật** khi dùng proxy (`disable_non_proxied_udp`).
-- **User-Agent/UA-CH lấy từ chính Chrome đang chạy** (đúng version, bỏ chữ `HeadlessChrome`). Cùng OS với máy: giữ nguyên toàn bộ prototype JS (không vá `Canvas`, `Audio`, `Screen`, `Navigator`, `Function.prototype.toString`) để qua kiểm tra *No masking detected* trên Pixelscan; khác OS: giả OS nhất quán và hiện cảnh báo ⚠.
+### 3. Visual Crawler Studio, Scheduler & Analytics
+- **Visual Crawler**: tách cột bằng Visual Picker, phân trang (`click`, `url_param`, `scroll`), đi theo link chi tiết, xuất CSV/Excel/JSON/Storage.
+- **Crawler nâng cao (v3.0)**: chặn tài nguyên, bắt thẳng mảng JSON từ XHR/API (`captureApiUrlPattern` + `captureApiJsonPath`), tự xoay proxy khi lỗi, **chống trùng lặp bền vững SQLite (`crawler_seen`)** kèm phát hiện mục mới/thay đổi (`_diff`) và gửi cảnh báo Telegram/Discord/Webhook.
+- **Cron Parser v3 & Lập lịch đa mục tiêu (v3.0)**: lên lịch chạy cả **Workflow** và **Crawler**; hỗ trợ đầy đủ cron 5 trường (`9-17`, `*/5`, `9-17/2`, `MON-FRI`, `JAN-DEC`, `0`/`7`, `@hourly`/`@daily`/`@weekly`/`@monthly`), validate tức thì và hiển thị `nextRunAt`.
+- **Dashboard Analytics & Notifications**: KPI, biểu đồ 7 ngày, lỗi gần nhất, lịch sử Chrome crash, cảnh báo Telegram / Discord / Generic Webhook.
 
-Giới hạn: AutoFlow chỉ chạy Local Chrome (cô lập profile bằng `user-data-dir`, proxy, `TZ`, `--lang`, CDP timezone/locale và `puppeteer-real-browser`); nên chọn OS Fingerprint trùng với máy chạy thật để tránh lộ font/GPU và tránh bị phát hiện masking.
+### 4. Triển khai & Tích hợp ngoài (v3.0)
+- **Inbound Webhook Triggers (`POST /api/hooks/:slug`)**: kích hoạt Workflow hoặc Crawler từ bên ngoài (n8n, Zapier, GitHub Actions…), xác thực bằng `X-AutoFlow-Secret`, `Authorization: Bearer` hoặc chữ ký **HMAC-SHA256** (`X-AutoFlow-Signature`), hỗ trợ async (`202`) và sync wait (`200`), đẩy payload vào `{{variables.webhook.*}}`.
+- **Workspace Backup & Restore `.zip`**: xuất snapshot SQLite nhất quán (WAL-safe `db.backup()`) + metadata profile (`fingerprint.json`, `cookies.json`, `tabs.json`, `geo.json`) + tùy chọn `data/files/` thành file `.zip` chuẩn; khôi phục trực tiếp có kiểm tra `PRAGMA integrity_check` và tự sao lưu dự phòng trước khi ghi đè mà không cần restart server.
+- **Developer API v2 + OpenAPI (`/api-docs`) + Tương thích ngược v1**: giữ cổng `3750` và toàn bộ endpoint cũ (`/api/status`, `/api/browser/*`, `/api/flow/run`, `/api/scripts/execute/:flowId`).
 
 ## Cài đặt & Chạy
 
@@ -55,8 +62,9 @@ Chạy nền qua script:
 |------|----------|-------|
 | `PORT` / `AUTOFLOW_PORT` | `3750` | Cổng HTTP server |
 | `HOST` | `127.0.0.1` | Host bind (`0.0.0.0` hoặc `AUTOFLOW_ALLOW_REMOTE=1` để truy cập từ xa) |
-| `AUTOFLOW_DATA_DIR` | `./data` | Thư mục lưu SQLite, profiles và `files/` |
-| `AUTOFLOW_API_TOKEN` | `(trống)` | Nếu đặt, mọi request `/api/*` cần `Authorization: Bearer <token>` |
+| `AUTOFLOW_DATA_DIR` | `./data` | Thư mục lưu SQLite, profiles, backups và `files/` |
+| `AUTOFLOW_API_TOKEN` | `(trống)` | Nếu đặt, mọi request `/api/*` (trừ `/api/hooks/:slug`, `/api/health`, `/api/status`) cần `Authorization: Bearer <token>` |
+| `AUTOFLOW_ENCRYPTION_KEY` | `(tự sinh file .autoflow.key)` | Khóa chính mã hoá AES-256-GCM cho Credential Vault (chuỗi 64 hex hoặc passphrase) |
 | `CHROME_PATH` | `(tự tìm)` | Đường dẫn thực thi Chrome tuỳ chọn |
 
 ## CLI Workflow

@@ -100,12 +100,28 @@ class Notifier {
   notifyCrawlerFinished(run) {
     const cfg = this._config();
     if (!this.hasAnyChannel(cfg)) return;
-    if (run.status === "success" && !cfg.notifyOnSuccess) return;
+    const hasNewAlert = run.status === "success" && run.notifyOnNewItems && (run.newItemsCount || 0) > 0;
+    if (run.status === "success" && !cfg.notifyOnSuccess && !hasNewAlert) return;
     if (run.status === "error" && !cfg.notifyOnError) return;
     const ok = run.status === "success";
-    const title = ok ? `✅ Crawler hoàn tất: ${run.crawlerName}` : `❌ Crawler lỗi: ${run.crawlerName}`;
-    const text = `Trang đã quét: ${run.pagesCrawled} · Dòng dữ liệu: ${run.items?.length || 0}${run.error ? `\nLỗi: ${run.error}` : ""}`;
-    this.sendAll({ title, text, event: `crawler.${run.status}`, payload: { runId: run.id, crawlerId: run.crawlerId, status: run.status, itemsCount: run.items?.length || 0 } }).catch(() => {});
+    const title = hasNewAlert
+      ? `🆕 Crawler phát hiện ${run.newItemsCount} mục mới: ${run.crawlerName}`
+      : (ok ? `✅ Crawler hoàn tất: ${run.crawlerName}` : `❌ Crawler lỗi: ${run.crawlerName}`);
+    const dupText = run.duplicateCount ? ` · Bỏ qua trùng: ${run.duplicateCount}` : "";
+    const text = `Trang đã quét: ${run.pagesCrawled} · Dòng dữ liệu: ${run.items?.length || 0}${dupText}${run.error ? `\nLỗi: ${run.error}` : ""}`;
+    this.sendAll({
+      title,
+      text,
+      event: hasNewAlert ? "crawler.new_items" : `crawler.${run.status}`,
+      payload: {
+        runId: run.id,
+        crawlerId: run.crawlerId,
+        status: run.status,
+        itemsCount: run.items?.length || 0,
+        newItemsCount: run.newItemsCount || 0,
+        duplicateCount: run.duplicateCount || 0
+      }
+    }).catch(() => {});
   }
 
   notifyCrash(event) {

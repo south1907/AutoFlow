@@ -31,8 +31,9 @@ function resolveDb(dbOrDir) {
 
 /** Local overlay: groups / resources / notes / social accounts (SQLite). */
 class ProfileMetaStore {
-  constructor(dbOrDir) {
+  constructor(dbOrDir, { vault = null } = {}) {
     this.db = resolveDb(dbOrDir);
+    this.vault = vault;
     this.data = this._load();
   }
 
@@ -41,11 +42,12 @@ class ProfileMetaStore {
     if (row) {
       try {
         const parsed = JSON.parse(row.value);
-        return {
+        const doc = {
           profiles: parsed.profiles && typeof parsed.profiles === "object" ? parsed.profiles : {},
           groups: Array.isArray(parsed.groups) ? parsed.groups : [{ id: "default", name: "Default" }],
           defaultBrowserVersion: parsed.defaultBrowserVersion ?? "chrome"
         };
+        return this.vault ? this.vault.decryptDeveloperMetaDoc(doc) : doc;
       } catch {}
     }
     return {
@@ -55,13 +57,19 @@ class ProfileMetaStore {
     };
   }
 
+  reload() {
+    this.data = this._load();
+    return this.data;
+  }
+
   raw() { return this.data; }
 
   save() {
+    const toStore = this.vault ? this.vault.encryptDeveloperMetaDoc(this.data) : this.data;
     this.db.prepare(`
       INSERT INTO developer_meta(key, value) VALUES(?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
-    `).run("document", JSON.stringify(this.data));
+    `).run("document", JSON.stringify(toStore));
   }
 
   getMeta(name) { return this.data.profiles[name] || {}; }
@@ -301,16 +309,18 @@ function scriptStatus(runner, scriptId, profileId) {
 const OPENAPI_V2 = `openapi: 3.0.3
 info:
   title: AutoFlow Local Developer API
-  version: "2.0.0"
+  version: "3.0.0"
   description: |
-    Local Developer API v2 for AutoFlow (Standalone Chrome Multi-Profile Engine).
+    Local Developer API v2 + v3 Studio Endpoints for AutoFlow (Standalone Chrome Multi-Profile Engine).
     Profiles are identified by **name** (or 1-based index).
 servers:
   - url: http://127.0.0.1:3750
 tags:
   - name: Profiles
   - name: Scripts
-  - name: Browser
+  - name: Webhooks
+  - name: Crawler
+  - name: Security & Backup
   - name: Reference
 paths:
   /api/v2/status:
@@ -330,6 +340,10 @@ paths:
     get: { tags: [Profiles], summary: Profile running status }
   /api/v2/profiles/{profileId}/fingerprint:
     post: { tags: [Profiles], summary: Regenerate device fingerprint }
+  /api/profiles/{name}/rotate-proxy:
+    post: { tags: [Profiles], summary: Hot-rotate proxy from healthy pool without closing Chrome }
+  /api/proxies/check-all:
+    post: { tags: [Profiles], summary: Health-check all proxies in pool and update circuit breaker }
   /api/v2/profiles/{profileId}/resources:
     put: { tags: [Profiles], summary: Replace profile resources }
     patch: { tags: [Profiles], summary: Merge profile resources }
@@ -349,6 +363,26 @@ paths:
     post: { tags: [Scripts], summary: Stop running workflow }
   /api/v2/scripts/{scriptId}/status:
     get: { tags: [Scripts], summary: Check workflow execution status }
+  /api/webhooks:
+    get: { tags: [Webhooks], summary: List inbound Webhook Triggers }
+    post: { tags: [Webhooks], summary: Create inbound Webhook Trigger }
+  /api/hooks/{slug}:
+    post: { tags: [Webhooks], summary: Trigger workflow or crawler via HMAC-SHA256 / Secret }
+  /api/crawlers:
+    get: { tags: [Crawler], summary: List visual crawlers }
+    post: { tags: [Crawler], summary: Save visual crawler (DOM + XHR API capture + deduplication) }
+  /api/crawlers/{id}/seen:
+    delete: { tags: [Crawler], summary: Reset deduplication memory for a crawler }
+  /api/cron/validate:
+    post: { tags: [Reference], summary: Validate 5-field cron expression and compute nextRunAt }
+  /api/security/vault-status:
+    get: { tags: [Security & Backup], summary: Inspect AES-256-GCM Credential Vault status }
+  /api/security/encrypt-existing:
+    post: { tags: [Security & Backup], summary: Encrypt any legacy plaintext credentials in SQLite }
+  /api/backup/export:
+    get: { tags: [Security & Backup], summary: Export full workspace snapshot as .zip }
+  /api/backup/restore:
+    post: { tags: [Security & Backup], summary: Restore workspace snapshot from .zip live }
   /api/v2/groups:
     get: { tags: [Reference], summary: List profile groups }
     post: { tags: [Reference], summary: Create profile group }
@@ -460,8 +494,8 @@ function docsHtml(origin = "http://127.0.0.1:3750") {
 </html>`;
 }
 
-function createDeveloperApi({ client, store, runner, dataDir, db }) {
-  const meta = new ProfileMetaStore(db || dataDir || defaultDataDir());
+function createDeveloperApi({ client, store, runner, dataDir, db, vault = null }) {
+  const meta = new ProfileMetaStore(db || dataDir || defaultDataDir(), { vault });
 
   async function loadProfiles() {
     return listFromClient(await client.profiles());
@@ -503,7 +537,7 @@ function createDeveloperApi({ client, store, runner, dataDir, db }) {
     if ((pathname === "/api-docs/v2.json" || pathname === "/api-docs/v1.json") && method === "GET") {
       json(res, 200, {
         openapi: "3.0.3",
-        info: { title: "AutoFlow Local Developer API", version: pathname.includes("v1") ? "1.0.0" : "2.0.0" },
+        info: { title: "AutoFlow Local Developer API", version: pathname.includes("v1") ? "1.0.0" : "3.0.0" },
         servers: [{ url: url.origin }],
         externalDocs: { url: pathname.replace(/\.json$/, ".yaml") }
       });

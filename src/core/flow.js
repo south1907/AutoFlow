@@ -24,8 +24,17 @@ const VARIABLE_TYPES = new Set([
   "read_file", "excel_read", "generate_2fa", "random", "split_data", "sort_data",
   "file_action", "zip", "export_data", "data_mapping", "command", "tab_url", "send_telegram",
   "chatgpt", "mcp_client", "google_sheets", "google_drive", "google_sheets_drive",
-  "browser_request", "save_assets", "upload"
+  "browser_request", "save_assets", "upload",
+  "network_sniffer", "wait_response", "execute_workflow"
 ]);
+
+const ERROR_PORT_FORBIDDEN = new Set([
+  "while_loop", "repeat_task", "loop_data", "loop_elements", "loop_breakpoint", "end_flow"
+]);
+
+function allowsErrorPort(type) {
+  return Boolean(STEP_TYPES[type]) && !ERROR_PORT_FORBIDDEN.has(type);
+}
 
 const STEP_TYPES = Object.freeze({
   navigate: { label: "Mở URL", category: "browser", fields: ["url"], outs: ["out"] },
@@ -81,6 +90,9 @@ const STEP_TYPES = Object.freeze({
   tab_url: { label: "Lấy URL tab", category: "browser", fields: ["variable"], outs: ["out"] },
   emulate: { label: "Emulate thiết bị", category: "browser", fields: ["deviceModel"], outs: ["out"] },
   network_toggle: { label: "Bật/tắt mạng", category: "browser", fields: ["offline"], outs: ["out"] },
+  resource_block: { label: "Chặn tài nguyên", category: "browser", fields: ["enabled", "resourceTypes", "urlPatterns"], outs: ["out"] },
+  network_sniffer: { label: "Bắt XHR / API", category: "data", fields: ["mode", "urlPattern", "method", "resourceTypes", "parseJson", "clear", "variable"], outs: ["out"] },
+  wait_response: { label: "Chờ API Response", category: "interaction", fields: ["urlPattern", "method", "statusCode", "timeout", "parseJson", "variable"], outs: ["out"] },
   tab_loaded: { label: "Chờ tab load", category: "browser", fields: ["waitForNavigation", "timeout"], outs: ["out"] },
   window_state: { label: "Trạng thái cửa sổ", category: "browser", fields: ["windowState"], outs: ["out"] },
   create_element: { label: "Tạo element", category: "interaction", fields: ["selector", "html", "insertAt"], outs: ["out"] },
@@ -100,7 +112,8 @@ const STEP_TYPES = Object.freeze({
   block_package: { label: "Block package", category: "general", fields: ["name", "blocks"], outs: ["out"] },
   trigger: { label: "Trigger", category: "logic", fields: ["triggerData"], outs: ["out"] },
   end_flow: { label: "Kết thúc flow", category: "logic", fields: [], outs: ["out"] },
-  execute_workflow: { label: "Chạy workflow khác", category: "logic", fields: ["workflowId"], outs: ["out"] },
+  throw_error: { label: "Phát lỗi (Throw)", category: "logic", fields: ["message"], outs: ["out"] },
+  execute_workflow: { label: "Chạy workflow khác", category: "logic", fields: ["workflowId", "isolateVariables", "inputMapping", "outputMapping", "variable"], outs: ["out"] },
   workflow_state: { label: "Workflow state", category: "logic", fields: ["stateAction"], outs: ["out"] },
   wait_connections: { label: "Chờ kết nối", category: "logic", fields: ["milliseconds"], outs: ["out"] },
   conditions: { label: "Điều kiện", category: "logic", fields: ["rules", "match", "expression"], outs: ["true", "false"] },
@@ -173,6 +186,8 @@ function validateStep(input, index) {
     const td = Number(input.typingDelay) || 0;
     if (!Number.isFinite(td) || td < 0 || td > 2000) throw new Error(`${label}: typingDelay phải từ 0 đến 2000`);
     step.typingDelay = Math.round(td);
+    step.humanType = input.humanType === true;
+    step.humanTypos = input.humanTypos === true;
     step.timeout = validateTimeout(input.timeout ?? input.waitSelectorTimeout, label);
   }
   if (["click", "wait", "element_exists", "hover", "attribute", "loop_elements", "handle_dialog"].includes(type)) {
@@ -216,7 +231,17 @@ function validateStep(input, index) {
     step.storageTable = optionalString(input.storageTable, 120);
   }
   if (type === "press") step.key = nonEmpty(input.key, `${label}: phím`);
-  if (type === "keyboard" || type === "clipboard_write") step.text = optionalString(input.text);
+  if (type === "keyboard") {
+    step.text = optionalString(input.text);
+    step.humanType = input.humanType === true;
+    step.humanTypos = input.humanTypos === true;
+    const td = Number(input.typingDelay) || 0;
+    step.typingDelay = Number.isFinite(td) && td >= 0 && td <= 2000 ? Math.round(td) : 0;
+  }
+  if (type === "clipboard_write") step.text = optionalString(input.text);
+  if (type === "hover") {
+    step.humanHover = input.humanHover === true;
+  }
   if (type === "click_at" || type === "mouse_move") {
     const xText = typeof input.x === "string" ? input.x.trim() : "";
     const yText = typeof input.y === "string" ? input.y.trim() : "";
@@ -224,17 +249,20 @@ function validateStep(input, index) {
     step.y = (yText.includes("{{") || yText.includes("variables.")) ? yText : Math.round(Number(input.y));
     if (typeof step.x === "number" && !Number.isFinite(step.x)) throw new Error(`${label}: tọa độ x không hợp lệ`);
     if (typeof step.y === "number" && !Number.isFinite(step.y)) throw new Error(`${label}: tọa độ y không hợp lệ`);
+    if (type === "click_at") step.humanClick = input.humanClick === true;
   }
   if (type === "mouse_move") {
     const steps = input.steps === undefined || input.steps === "" ? 1 : Number(input.steps);
     if (!Number.isInteger(steps) || steps < 1 || steps > 100) throw new Error(`${label}: steps phải từ 1 đến 100`);
     step.steps = steps;
+    step.bezier = input.bezier === true;
   }
   if (type === "scroll") {
     step.delta_x = Number(input.delta_x) || 0;
     step.delta_y = Number(input.delta_y) || 0;
     if (input.x !== undefined && input.x !== "") step.x = Number(input.x);
     if (input.y !== undefined && input.y !== "") step.y = Number(input.y);
+    step.humanScroll = input.humanScroll === true;
   }
   if (type === "attribute") {
     step.name = nonEmpty(input.name || input.attributeName, `${label}: tên attribute`);
@@ -441,6 +469,42 @@ function validateStep(input, index) {
   }
   if (type === "emulate") step.deviceModel = optionalString(input.deviceModel || input.model, 80) || "iPhone 11";
   if (type === "network_toggle") step.offline = input.offline === true;
+  if (type === "resource_block") {
+    step.enabled = input.enabled !== false;
+    const rawTypes = Array.isArray(input.resourceTypes)
+      ? input.resourceTypes
+      : String(input.resourceTypes || "image,media,font").split(/[,;\s]+/);
+    step.resourceTypes = rawTypes.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean).slice(0, 20);
+    const rawPatterns = Array.isArray(input.urlPatterns)
+      ? input.urlPatterns.join("\n")
+      : optionalString(input.urlPatterns, 10_000);
+    step.urlPatterns = rawPatterns;
+  }
+  if (type === "network_sniffer") {
+    const mode = String(input.mode || "start").toLowerCase();
+    if (!["start", "read", "clear", "stop"].includes(mode)) throw new Error(`${label}: mode network_sniffer phải là start/read/clear/stop`);
+    step.mode = mode;
+    step.urlPattern = optionalString(input.urlPattern, 1000);
+    step.method = optionalString(input.method, 20).toUpperCase();
+    const rawTypes = Array.isArray(input.resourceTypes)
+      ? input.resourceTypes.join(",")
+      : optionalString(input.resourceTypes, 200);
+    step.resourceTypes = rawTypes || "xhr,fetch";
+    step.parseJson = input.parseJson !== false;
+    step.clear = input.clear === true;
+  }
+  if (type === "wait_response") {
+    step.urlPattern = optionalString(input.urlPattern, 1000);
+    step.method = optionalString(input.method, 20).toUpperCase();
+    const sc = input.statusCode === undefined || input.statusCode === "" ? 0 : Number(input.statusCode);
+    if (!Number.isInteger(sc) || sc < 0 || sc > 599) throw new Error(`${label}: statusCode không hợp lệ`);
+    step.statusCode = sc;
+    step.timeout = validateTimeout(input.timeout, label, 15_000);
+    step.parseJson = input.parseJson !== false;
+  }
+  if (type === "throw_error") {
+    step.message = optionalString(input.message, 2000) || "Lỗi do người dùng phát ra";
+  }
   if (type === "tab_loaded") {
     const waitNav = String(input.waitForNavigation || "load");
     if (!["load", "domcontentloaded", "networkidle"].includes(waitNav)) throw new Error(`${label}: waitForNavigation không hợp lệ`);
@@ -470,7 +534,28 @@ function validateStep(input, index) {
     step.path = optionalString(input.path, 2000) || "assets/download.bin";
     if (!step.url && !(input.selector || "").trim()) throw new Error(`${label}: cần url hoặc selector`);
   }
-  if (type === "execute_workflow") step.workflowId = nonEmpty(input.workflowId || input.flowId, `${label}: workflowId`);
+  if (type === "execute_workflow") {
+    step.workflowId = nonEmpty(input.workflowId || input.flowId, `${label}: workflowId`);
+    step.isolateVariables = input.isolateVariables === true;
+    const rawIn = typeof input.inputMapping === "object" && input.inputMapping !== null
+      ? JSON.stringify(input.inputMapping)
+      : optionalString(input.inputMapping, 100_000);
+    const rawOut = typeof input.outputMapping === "object" && input.outputMapping !== null
+      ? JSON.stringify(input.outputMapping)
+      : optionalString(input.outputMapping, 100_000);
+    if (rawIn.trim()) {
+      let parsedIn;
+      try { parsedIn = JSON.parse(rawIn); } catch { throw new Error(`${label}: inputMapping phải là JSON object hợp lệ`); }
+      if (!parsedIn || typeof parsedIn !== "object" || Array.isArray(parsedIn)) throw new Error(`${label}: inputMapping phải là JSON object`);
+    }
+    if (rawOut.trim()) {
+      let parsedOut;
+      try { parsedOut = JSON.parse(rawOut); } catch { throw new Error(`${label}: outputMapping phải là JSON object hợp lệ`); }
+      if (!parsedOut || typeof parsedOut !== "object" || Array.isArray(parsedOut)) throw new Error(`${label}: outputMapping phải là JSON object`);
+    }
+    step.inputMapping = rawIn;
+    step.outputMapping = rawOut;
+  }
   if (type === "trigger") step.triggerData = optionalString(typeof input.triggerData === "object" ? JSON.stringify(input.triggerData) : (input.triggerData || ""), 100_000);
   if (type === "workflow_state") {
     const action = String(input.stateAction || input.type || "stop-current");
@@ -574,11 +659,12 @@ function validateStep(input, index) {
       export_data: "exportPath", data_mapping: "mapped", command: "cmdOut", tab_url: "tabUrl",
       send_telegram: "telegram", chatgpt: "aiText", mcp_client: "mcpResult",
       google_sheets: "sheetValues", google_drive: "driveFiles", google_sheets_drive: "sheetValues",
-      browser_request: "browserResponse", save_assets: "assetPath", upload: "uploaded"
+      browser_request: "browserResponse", save_assets: "assetPath", upload: "uploaded",
+      network_sniffer: "networkEntries", wait_response: "apiResponse", execute_workflow: ""
     };
     applyVariableMeta(step, input, {
       defaultName: defaults[type] || "result",
-      defaultAssign: !["text", "js_code", "send_telegram", "chatgpt"].includes(type)
+      defaultAssign: !["text", "js_code", "send_telegram", "chatgpt", "execute_workflow"].includes(type)
         || Boolean(input.variable || input.variableName || input.assignVariable)
     });
   }
@@ -593,6 +679,9 @@ function normalizeHandle(type, handle) {
     if (value === "done") {
       throw new Error(`Node ${type} không còn cổng done. Nối thân vòng tới «Kết thúc vòng lặp» (cùng Loop ID).`);
     }
+  }
+  if (value === "error" && allowsErrorPort(type)) {
+    return "error";
   }
   if (!outs.includes(value)) throw new Error(`Cổng ra "${value}" không hợp lệ cho node ${type}`);
   return value;
@@ -750,6 +839,7 @@ function uniqueFlowName(existingNames, baseName) {
 
 module.exports = {
   STEP_TYPES, BRANCH_TYPES, LOOP_TYPES, REENTRANT_LOOP_TYPES, MULTI_OUT_TYPES, GROUP_FORBIDDEN,
+  ERROR_PORT_FORBIDDEN, allowsErrorPort,
   FLOW_EXPORT_FORMAT, FLOW_EXPORT_VERSION,
   validateFlow, validateStep, exportFlowPackage, parseFlowImport, uniqueFlowName
 };

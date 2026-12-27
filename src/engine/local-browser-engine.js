@@ -90,13 +90,15 @@ class LocalBrowserEngine {
    * Standalone multi-profile Local Chrome engine powered by puppeteer-real-browser.
    * Implements the exact client contract expected by FlowRunner, server, and Developer API.
    */
-  constructor({ db, dataDir, extensionStore = null, settingsStore = null, connector = null, geoLookup = null } = {}) {
+  constructor({ db, dataDir, extensionStore = null, settingsStore = null, vault = null, proxyManager = null, connector = null, geoLookup = null } = {}) {
     this.db = db;
     this.dataDir = dataDir;
     this.profilesRoot = path.join(dataDir, "profiles");
     fs.mkdirSync(this.profilesRoot, { recursive: true });
     this.extensionStore = extensionStore;
     this.settingsStore = settingsStore;
+    this.vault = vault;
+    this.proxyManager = proxyManager;
     this._connector = connector; // injectable for unit tests
     this._geoLookup = geoLookup; // injectable for unit tests
     this.sessions = new Map(); // profileName -> { browser, controller, bridge, timer, launchedAt, expectedStop }
@@ -104,6 +106,17 @@ class LocalBrowserEngine {
     this.crashEvents = [];
     this._recoveryTimestamps = new Map();
     this._onCrash = null;
+  }
+
+  _encryptProxy(raw) {
+    const value = String(raw || "").trim();
+    if (!value) return "";
+    return this.vault ? this.vault.encrypt(value) : value;
+  }
+
+  _decryptProxy(stored) {
+    if (!stored) return "";
+    return this.vault ? this.vault.decrypt(stored) : String(stored);
   }
 
   setCrashListener(fn) {
@@ -127,6 +140,7 @@ class LocalBrowserEngine {
     try { extraArgs = JSON.parse(row.args_json || "[]"); } catch { extraArgs = []; }
     let tags = [];
     try { tags = normalizeTags(JSON.parse(row.tags_json || "[]")); } catch { tags = []; }
+    const decryptedProxy = this._decryptProxy(row.proxy || "");
     const dataDir = this._profileDir(row.name);
     const geo = readCachedGeo(dataDir);
     let fp = null;
@@ -138,8 +152,8 @@ class LocalBrowserEngine {
       engine: LOCAL_ENGINE,
       os_type: row.os_type || "windows",
       os: row.os_type || "windows",
-      proxy: row.proxy || "",
-      proxy_masked: maskProxy(row.proxy || ""),
+      proxy: decryptedProxy,
+      proxy_masked: maskProxy(decryptedProxy),
       timezone: row.timezone || null,
       locale: row.locale || null,
       geo_auto: !row.timezone || !row.locale,
@@ -147,7 +161,7 @@ class LocalBrowserEngine {
       fingerprint_warnings: computeFingerprintWarnings({
         profile: {
           os_type: row.os_type || "windows",
-          proxy: row.proxy || "",
+          proxy: decryptedProxy,
           timezone: row.timezone || null
         },
         fp,
@@ -156,6 +170,8 @@ class LocalBrowserEngine {
       headless: Boolean(row.headless),
       turnstile: Boolean(row.turnstile),
       restore_tabs: row.restore_tabs !== 0,
+      human_mode: Boolean(row.human_mode),
+      auto_rotate_proxy: Boolean(row.auto_rotate_proxy),
       executable_path: row.executable_path || "",
       args: extraArgs,
       tags,
@@ -166,6 +182,7 @@ class LocalBrowserEngine {
       updated_at: row.updated_at
     };
     if (session?.effectiveGeo) profile.effective_geo = session.effectiveGeo;
+    if (session?.bridge) profile.proxy_bridge_rotations = session.bridge.rotations || 0;
     return profile;
   }
 
@@ -221,6 +238,8 @@ class LocalBrowserEngine {
     const headless = body.headless === true ? 1 : 0;
     const turnstile = body.turnstile === true ? 1 : 0;
     const restoreTabs = body.restore_tabs === false ? 0 : 1;
+    const humanMode = (body.human_mode === true || body.humanMode === true) ? 1 : 0;
+    const autoRotateProxy = (body.auto_rotate_proxy === true || body.autoRotateProxy === true) ? 1 : 0;
     const executablePath = String(body.executable_path || body.executablePath || "").trim().slice(0, 500);
     const args = Array.isArray(body.args) ? body.args.map(String).slice(0, 50) : [];
     const tags = normalizeTags(body.tags);
@@ -229,21 +248,23 @@ class LocalBrowserEngine {
     this.db.prepare(`
       INSERT INTO profiles(
         name, engine, os_type, proxy, timezone, locale, headless, turnstile, restore_tabs,
-        executable_path, args_json, tags_json, created_at, updated_at
+        human_mode, auto_rotate_proxy, executable_path, args_json, tags_json, created_at, updated_at
       ) VALUES(
         @name, @engine, @os_type, @proxy, @timezone, @locale, @headless, @turnstile, @restore_tabs,
-        @executable_path, @args_json, @tags_json, @created_at, @updated_at
+        @human_mode, @auto_rotate_proxy, @executable_path, @args_json, @tags_json, @created_at, @updated_at
       )
     `).run({
       name,
       engine: LOCAL_ENGINE,
       os_type: osType,
-      proxy,
+      proxy: this._encryptProxy(proxy),
       timezone,
       locale,
       headless,
       turnstile,
       restore_tabs: restoreTabs,
+      human_mode: humanMode,
+      auto_rotate_proxy: autoRotateProxy,
       executable_path: executablePath,
       args_json: JSON.stringify(args),
       tags_json: JSON.stringify(tags),
@@ -285,6 +306,12 @@ class LocalBrowserEngine {
     const headless = patch.headless !== undefined ? (patch.headless === true ? 1 : 0) : (existing.headless ? 1 : 0);
     const turnstile = patch.turnstile !== undefined ? (patch.turnstile === true ? 1 : 0) : (existing.turnstile ? 1 : 0);
     const restoreTabs = patch.restore_tabs !== undefined ? (patch.restore_tabs !== false ? 1 : 0) : (existing.restore_tabs ? 1 : 0);
+    const humanMode = (patch.human_mode !== undefined || patch.humanMode !== undefined)
+      ? ((patch.human_mode === true || patch.humanMode === true) ? 1 : 0)
+      : (existing.human_mode ? 1 : 0);
+    const autoRotateProxy = (patch.auto_rotate_proxy !== undefined || patch.autoRotateProxy !== undefined)
+      ? ((patch.auto_rotate_proxy === true || patch.autoRotateProxy === true) ? 1 : 0)
+      : (existing.auto_rotate_proxy ? 1 : 0);
     const executablePath = (patch.executable_path !== undefined || patch.executablePath !== undefined)
       ? String(patch.executable_path ?? patch.executablePath ?? "").trim().slice(0, 500)
       : existing.executable_path;
@@ -309,6 +336,8 @@ class LocalBrowserEngine {
         headless = @headless,
         turnstile = @turnstile,
         restore_tabs = @restore_tabs,
+        human_mode = @human_mode,
+        auto_rotate_proxy = @auto_rotate_proxy,
         executable_path = @executable_path,
         args_json = @args_json,
         tags_json = @tags_json,
@@ -318,17 +347,27 @@ class LocalBrowserEngine {
       oldName: name,
       nextName,
       os_type: osType,
-      proxy,
+      proxy: this._encryptProxy(proxy),
       timezone,
       locale,
       headless,
       turnstile,
       restore_tabs: restoreTabs,
+      human_mode: humanMode,
+      auto_rotate_proxy: autoRotateProxy,
       executable_path: executablePath,
       args_json: JSON.stringify(args),
       tags_json: JSON.stringify(tags),
       updated_at: now
     });
+
+    const liveSession = this.sessions.get(nextName);
+    if (liveSession) {
+      liveSession.controller?.setHumanMode?.(Boolean(humanMode));
+      if (proxy && liveSession.bridge && proxy !== existing.proxy) {
+        try { liveSession.bridge.setUpstream(proxy); } catch {}
+      }
+    }
 
     const updated = this.getProfileSync(nextName);
     loadOrCreateFingerprint(this._profileDir(nextName), updated);
@@ -585,14 +624,35 @@ class LocalBrowserEngine {
       || globalSettings.chromeExecutablePath
       || "";
 
-    // Proxy handling: use ProxyBridge for authenticated proxies or SOCKS5
+    // Proxy handling: use ProxyBridge for authenticated proxies, SOCKS5, or auto-rotate profiles
     let bridge = null;
     let proxyFlag = null;
-    if (profile.proxy) {
-      const parsed = parseProxy(profile.proxy);
+    let activeProxy = profile.proxy || "";
+    if (!activeProxy && profile.auto_rotate_proxy && this.proxyManager) {
+      const picked = this.proxyManager.pickNext({ strategy: "lowest-latency" });
+      if (picked?.value) {
+        activeProxy = picked.value;
+        await this.updateProfile(name, { proxy: activeProxy });
+      }
+    }
+    if (activeProxy) {
+      const parsed = parseProxy(activeProxy);
       if (parsed) {
-        if (parsed.hasAuth || parsed.scheme === "socks5") {
-          bridge = new ProxyBridge(parsed);
+        if (parsed.hasAuth || parsed.scheme === "socks5" || profile.auto_rotate_proxy) {
+          let errStreak = 0;
+          bridge = new ProxyBridge(parsed, {
+            onUpstreamError: (err) => {
+              if (!this.proxyManager) return;
+              errStreak += 1;
+              if (errStreak >= 3) {
+                errStreak = 0;
+                const current = this.getProfileSync(name);
+                if (current?.auto_rotate_proxy) {
+                  this.rotateProxy(name, { reason: err?.message || "Bridge upstream error" }).catch(() => {});
+                }
+              }
+            }
+          });
           const local = await bridge.start();
           proxyFlag = `--proxy-server=http://${local.host}:${local.port}`;
         } else {
@@ -660,7 +720,7 @@ class LocalBrowserEngine {
 
     const browser = response.browser;
     const firstPage = response.page || (await browser.pages())[0] || await browser.newPage();
-    const controller = new PageController(browser, firstPage);
+    const controller = new PageController(browser, firstPage, { humanMode: Boolean(profile.human_mode) });
 
     const identity = await this._readRealBrowserIdentity(browser, firstPage);
     const fp = buildRuntimeFingerprint(storedFp, {
@@ -895,7 +955,50 @@ class LocalBrowserEngine {
     };
   }
 
-  // --- Proxy tools ---
+  // --- Proxy tools & Hot-Rotation ---
+
+  async rotateProxy(name, { strategy = "lowest-latency", reason = "", excludeCurrent = true } = {}) {
+    const profile = await this.getProfile(name);
+    if (!this.proxyManager) {
+      throw Object.assign(new Error("ProxyManager chưa được cấu hình"), { status: 400 });
+    }
+    const prevProxy = profile.proxy || "";
+    if (prevProxy && reason) {
+      this.proxyManager.reportFailure(prevProxy, reason);
+    }
+    const allProfiles = (await this.profiles()).profiles || [];
+    const usedValues = allProfiles.map((p) => p.proxy).filter(Boolean);
+    const next = this.proxyManager.pickNext({
+      excludeValues: excludeCurrent && prevProxy ? [prevProxy] : [],
+      usedValues,
+      strategy
+    });
+    if (!next || !next.value) {
+      throw Object.assign(new Error("Không còn proxy khỏe khả dụng trong pool để xoay"), { status: 409 });
+    }
+
+    await this.updateProfile(name, { proxy: next.value });
+    const session = this.sessions.get(name);
+    let mode = "saved_for_next_launch";
+    if (session) {
+      if (session.bridge) {
+        session.bridge.setUpstream(next.value);
+        mode = "hot_swapped";
+      } else {
+        mode = "requires_restart";
+      }
+    }
+    return {
+      ok: true,
+      name,
+      mode,
+      previousProxy: maskProxy(prevProxy),
+      proxy: maskProxy(next.value),
+      proxyId: next.id,
+      proxyName: next.name,
+      reason: reason || null
+    };
+  }
 
   checkProxy(proxy) {
     return checkProxy(proxy);

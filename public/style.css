@@ -105,12 +105,13 @@
 .dialog-actions{display:flex;justify-content:flex-end;gap:8px}
 .connection-port.true-port{top:14px;background:#7ad67f}
 .connection-port.false-port{top:auto;bottom:14px;background:#e08a8a}
+.connection-port.error-port{top:auto;bottom:6px;background:#ef4444}
 .connection-port.body-port{top:14px;background:#7ec8e8}
 .connection-port.done-port{top:auto;bottom:14px;background:#c5a4ef}
 .connection-port.out-port{right:-8px}
 .multi-out .connection-port{right:-8px}
 .port-label{position:absolute;right:14px;font-size:8px;color:#8ea0b6;font-weight:700;pointer-events:none}
-.port-label.true{top:12px}.port-label.false{bottom:12px}.port-label.body{top:12px}.port-label.done{bottom:12px}
+.port-label.true{top:12px}.port-label.false{bottom:12px}.port-label.error{bottom:4px;color:#ef4444}.port-label.body{top:12px}.port-label.done{bottom:12px}
 #profile-select{min-height:120px}
 @media(max-width:1100px){
   .logs-split{grid-template-columns:1fr;min-height:0}
@@ -713,10 +714,18 @@ body{font-family:var(--font-ui);background:
 .view-workflows .flow-terminal .connection-port.drop-target{transform:translateY(-50%)}
 .view-workflows .connection-port.true-port,.view-workflows .connection-port.body-port{top:-1px}
 .view-workflows .connection-port.false-port,.view-workflows .connection-port.done-port{top:auto;bottom:-1px}
+.view-workflows .connection-port.error-port{top:auto;bottom:-1px}
 .view-workflows .connection-port.true-port::after{background:#7ad67f}
 .view-workflows .connection-port.false-port::after{background:#e08a8a}
+.view-workflows .connection-port.error-port::after{background:#ef4444}
 .view-workflows .connection-port.body-port::after{background:#7ec8e8}
 .view-workflows .connection-port.done-port::after{background:#c5a4ef}
+.flow-edge.is-error-edge{stroke:#ef4444!important;stroke-dasharray:6 4}
+.proxy-health{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600}
+.proxy-health.healthy{background:rgba(34,197,94,.14);color:#15803d}
+.proxy-health.degraded{background:rgba(245,158,11,.15);color:#b45309}
+.proxy-health.dead{background:rgba(239,68,68,.14);color:#b91c1c}
+.proxy-health.unknown{background:rgba(100,116,139,.12);color:#475569}
 .view-workflows .flow-node.connection-drop-target,
 .view-workflows .flow-terminal.connection-drop-target{
   border-color:#5f9e2e!important;box-shadow:0 0 0 3px rgba(95,158,46,.18),0 10px 24px rgba(40,60,45,.1)

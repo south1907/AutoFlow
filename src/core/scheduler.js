@@ -1,36 +1,6 @@
 "use strict";
 
-function matchField(part, value) {
-  if (part === "*") return true;
-  if (part.startsWith("*/")) {
-    const step = Number(part.slice(2));
-    return Number.isInteger(step) && step > 0 && value % step === 0;
-  }
-  return part.split(",").some((token) => Number(token) === value);
-}
-
-function cronMatches(cron, date = new Date()) {
-  const parts = String(cron || "").trim().split(/\s+/);
-  if (parts.length !== 5) return false;
-  const fields = [date.getMinutes(), date.getHours(), date.getDate(), date.getMonth() + 1, date.getDay()];
-  return parts.every((part, index) => matchField(part, fields[index]));
-}
-
-function cronWasDueSince(cron, from, to, maxMinutes = 1440) {
-  const start = from ? new Date(from) : null;
-  if (!start || Number.isNaN(start.getTime())) return false;
-  const end = to instanceof Date ? to : new Date(to);
-  let cursor = new Date(start.getTime());
-  cursor.setSeconds(0, 0);
-  cursor = new Date(cursor.getTime() + 60_000);
-  const earliest = new Date(Math.max(cursor.getTime(), end.getTime() - maxMinutes * 60_000));
-  cursor = earliest;
-  while (cursor <= end) {
-    if (cronMatches(cron, cursor)) return true;
-    cursor = new Date(cursor.getTime() + 60_000);
-  }
-  return false;
-}
+const { cronMatches, cronWasDueSince, nextCronRun, nextScheduleRun, validateCron } = require("./cron");
 
 function ranInMinute(timestamp, date) {
   if (!timestamp) return false;
@@ -44,15 +14,17 @@ function ranInMinute(timestamp, date) {
 }
 
 class Scheduler {
-  constructor({ scheduleStore, flowStore, runner, intervalMs = 15_000, socialGuard = null } = {}) {
+  constructor({ scheduleStore, flowStore, runner, crawlerStore = null, crawlerEngine = null, intervalMs = 15_000, socialGuard = null } = {}) {
     this.scheduleStore = scheduleStore;
     this.flowStore = flowStore;
     this.runner = runner;
+    this.crawlerStore = crawlerStore;
+    this.crawlerEngine = crawlerEngine;
     this.intervalMs = intervalMs;
     this.socialGuard = typeof socialGuard === "function" ? socialGuard : null;
     this.timer = null;
     this.lastTickMinute = "";
-    this.active = new Map();
+    this.active = new Map(); // scheduleId -> { kind: 'flow'|'crawler', job }
   }
 
   start() {
@@ -79,14 +51,25 @@ class Scheduler {
     this.socialGuard = typeof fn === "function" ? fn : null;
   }
 
+  _resolveTarget(schedule) {
+    if (schedule.targetType === "crawler") {
+      if (!this.crawlerStore || !this.crawlerEngine) return null;
+      const crawler = this.crawlerStore.get(schedule.crawlerId);
+      return crawler ? { type: "crawler", target: crawler } : null;
+    }
+    const flow = this.flowStore?.get?.(schedule.flowId);
+    return flow ? { type: "flow", target: flow } : null;
+  }
+
   async tick() {
     const now = new Date();
     this.reconcile(now);
     const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
     for (const schedule of this.scheduleStore.all()) {
       if (!schedule.enabled) continue;
-      const flow = this.flowStore.get(schedule.flowId);
-      if (!flow || this.active.has(schedule.id)) continue;
+      if (this.active.has(schedule.id)) continue;
+      const resolved = this._resolveTarget(schedule);
+      if (!resolved) continue;
       let due = false;
       const retryAt = schedule.retryAt ? Date.parse(schedule.retryAt) : 0;
       if (retryAt) {
@@ -103,7 +86,7 @@ class Scheduler {
       }
       if (!due) continue;
       try {
-        this.launch(schedule, flow, now);
+        this.launch(schedule, resolved.target, now);
       } catch (error) {
         this.fail(schedule, error, now);
       }
@@ -111,13 +94,33 @@ class Scheduler {
     this.lastTickMinute = minuteKey;
   }
 
-  launch(schedule, flow, now = new Date()) {
+  launch(schedule, target, now = new Date()) {
+    if (schedule.targetType === "crawler") {
+      if (!this.crawlerEngine) throw new Error("CrawlerEngine chưa sẵn sàng");
+      const job = this.crawlerEngine.start(schedule.crawlerId, {
+        scheduleId: schedule.id,
+        profilesOverride: Array.isArray(schedule.profiles) && schedule.profiles.length ? schedule.profiles : null,
+        closeProfileAfter: schedule.closeProfileAfter
+      });
+      this.active.set(schedule.id, { type: "crawler", job });
+      this.scheduleStore.runtime(schedule.id, {
+        lastRunAt: now.toISOString(), lastStatus: "running", lastError: null, lastRunId: job.id, retryAt: null
+      });
+      this.scheduleStore.pushRunHistory(schedule.id, {
+        id: job.id, kind: "crawler",
+        profile: (schedule.profiles?.length ? schedule.profiles : target?.config?.pool?.profiles || ["default"]).join(", "),
+        startedAt: job.startedAt || now.toISOString(), finishedAt: null, status: "running", error: null
+      });
+      return job;
+    }
+
+    const flow = target;
     if (this.socialGuard) this.socialGuard(flow, schedule.profiles);
     const opts = { scheduleId: schedule.id, closeProfileAfter: schedule.closeProfileAfter !== false };
     const job = schedule.profiles.length === 1
       ? this.runner.start(flow, schedule.profiles[0], opts)
       : this.runner.startBatch(flow, schedule.profiles, opts);
-    this.active.set(schedule.id, job);
+    this.active.set(schedule.id, { type: "flow", job });
     const kind = Array.isArray(job.runIds) || Array.isArray(job.profiles) ? "batch" : "run";
     this.scheduleStore.runtime(schedule.id, {
       lastRunAt: now.toISOString(), lastStatus: "running", lastError: null, lastRunId: job.id, retryAt: null
@@ -131,21 +134,32 @@ class Scheduler {
   }
 
   reconcile(now = new Date()) {
-    for (const [scheduleId, job] of this.active) {
-      if (!["success", "error", "cancelled"].includes(job.status)) continue;
+    for (const [scheduleId, entry] of this.active) {
+      let current = entry.job;
+      if (entry.type === "crawler") {
+        current = this.crawlerEngine?.getActiveRun?.(entry.job.id)
+          || this.crawlerStore?.getRun?.(entry.job.id)
+          || entry.job;
+      }
+      if (!current || !["success", "error", "cancelled"].includes(current.status)) continue;
       this.active.delete(scheduleId);
       const schedule = this.scheduleStore.get(scheduleId);
       if (!schedule) continue;
       this.scheduleStore.pushRunHistory(scheduleId, {
-        id: job.id, finishedAt: job.finishedAt || now.toISOString(), status: job.status, error: job.error || null
+        id: current.id,
+        finishedAt: current.finishedAt || now.toISOString(),
+        status: current.status,
+        error: current.error || null,
+        itemsCount: current.itemsCount ?? current.items?.length ?? undefined,
+        newItemsCount: current.newItemsCount ?? undefined
       });
-      if (job.status === "success") {
+      if (current.status === "success") {
         this.scheduleStore.runtime(scheduleId, {
-          lastFinishedAt: job.finishedAt || now.toISOString(), lastStatus: "success",
+          lastFinishedAt: current.finishedAt || now.toISOString(), lastStatus: "success",
           lastError: null, retryAttempt: 0, retryAt: null
         });
       } else {
-        this.fail(schedule, new Error(job.error || `Run ${job.status}`), now, job.finishedAt);
+        this.fail(schedule, new Error(current.error || `Run ${current.status}`), now, current.finishedAt);
       }
     }
   }
@@ -169,10 +183,12 @@ class Scheduler {
     const schedule = this.scheduleStore.get(id);
     if (!schedule) throw new Error("Không tìm thấy lịch");
     if (this.active.has(id)) throw new Error("Lịch đang chạy");
-    const flow = this.flowStore.get(schedule.flowId);
-    if (!flow) throw new Error("Không tìm thấy flow của lịch");
+    const resolved = this._resolveTarget(schedule);
+    if (!resolved) {
+      throw new Error(schedule.targetType === "crawler" ? "Không tìm thấy crawler của lịch" : "Không tìm thấy flow của lịch");
+    }
     const now = new Date();
-    try { return this.launch(schedule, flow, now); } catch (error) { this.fail(schedule, error, now); throw error; }
+    try { return this.launch(schedule, resolved.target, now); } catch (error) { this.fail(schedule, error, now); throw error; }
   }
 
   history(id, { limit = 50 } = {}) {
@@ -183,20 +199,23 @@ class Scheduler {
     const belongs = (run) => run?.scheduleId === id;
     const fromLogs = (this.runner?.logStore?.all?.() || []).filter(belongs);
     const fromMemory = [...(this.runner?.list?.() || []), ...(this.runner?.listBatches?.() || [])].filter(belongs);
+    const fromCrawler = (this.crawlerStore?.listRuns?.(100) || []).filter(belongs).map((r) => ({ ...r, kind: "crawler" }));
     const byId = new Map();
-    for (const row of [...fromSchedule, ...fromLogs, ...fromMemory]) {
+    for (const row of [...fromSchedule, ...fromLogs, ...fromMemory, ...fromCrawler]) {
       if (!row?.id) continue;
       const prev = byId.get(row.id) || {};
       byId.set(row.id, {
         ...prev, ...row,
-        kind: row.kind || (row.runIds || row.profiles ? "batch" : "run"),
+        kind: row.kind || prev.kind || (row.runIds || row.profiles ? "batch" : "run"),
         profile: row.profile || (Array.isArray(row.profiles) ? row.profiles.join(", ") : prev.profile) || null,
         startedAt: row.startedAt || prev.startedAt || null,
         finishedAt: row.finishedAt || prev.finishedAt || null,
         status: row.status || prev.status || "unknown",
         error: row.error ?? prev.error ?? null,
         entryCount: row.entryCount ?? row.entries?.length ?? prev.entryCount ?? 0,
-        flowName: row.flowName || prev.flowName || null
+        itemsCount: row.itemsCount ?? prev.itemsCount ?? undefined,
+        newItemsCount: row.newItemsCount ?? prev.newItemsCount ?? undefined,
+        flowName: row.flowName || row.crawlerName || prev.flowName || null
       });
     }
     const runs = [...byId.values()]
@@ -206,4 +225,4 @@ class Scheduler {
   }
 }
 
-module.exports = { Scheduler, cronMatches, cronWasDueSince, ranInMinute };
+module.exports = { Scheduler, cronMatches, cronWasDueSince, nextCronRun, nextScheduleRun, validateCron, ranInMinute };

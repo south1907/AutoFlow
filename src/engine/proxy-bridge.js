@@ -12,12 +12,30 @@ const { parseProxy, connectViaSocks5 } = require("./proxy");
  * HTTP requests and CONNECT tunnels to the upstream HTTP/HTTPS or SOCKS5 proxy.
  */
 class ProxyBridge {
-  constructor(proxyInput) {
+  constructor(proxyInput, { onUpstreamError = null } = {}) {
     this.proxy = typeof proxyInput === "string" ? parseProxy(proxyInput) : proxyInput;
     if (!this.proxy) throw new Error("ProxyBridge cần cấu hình proxy hợp lệ");
+    this.onUpstreamError = typeof onUpstreamError === "function" ? onUpstreamError : null;
     this.server = null;
     this.port = 0;
     this.sockets = new Set();
+    this.rotations = 0;
+  }
+
+  /**
+   * Hot-swap upstream proxy without closing Chrome or restarting the local bridge port.
+   */
+  setUpstream(proxyInput) {
+    const parsed = typeof proxyInput === "string" ? parseProxy(proxyInput) : proxyInput;
+    if (!parsed) throw new Error("Proxy upstream mới không hợp lệ");
+    this.proxy = parsed;
+    this.rotations += 1;
+    return this.proxy;
+  }
+
+  _notifyUpstreamError(err) {
+    if (!this.onUpstreamError) return;
+    try { this.onUpstreamError(err, this.proxy); } catch {}
   }
 
   _track(socket) {
@@ -62,6 +80,7 @@ class ProxyBridge {
           upstream.on("error", () => { try { req.socket.destroy(); } catch {} });
         })
         .catch((err) => {
+          this._notifyUpstreamError(err);
           if (!res.headersSent) {
             res.writeHead(502, { "Content-Type": "text/plain" });
             res.end(`Proxy Bridge Error: ${err.message}`);
@@ -83,6 +102,7 @@ class ProxyBridge {
       upstreamRes.pipe(res);
     });
     upstreamReq.on("error", (err) => {
+      this._notifyUpstreamError(err);
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "text/plain" });
         res.end(`Proxy Bridge Error: ${err.message}`);
@@ -109,7 +129,8 @@ class ProxyBridge {
           upstream.on("error", () => clientSocket.destroy());
           clientSocket.on("error", () => upstream.destroy());
         })
-        .catch(() => {
+        .catch((err) => {
+          this._notifyUpstreamError(err);
           try { clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n"); } catch {}
           clientSocket.destroy();
         });
@@ -140,6 +161,7 @@ class ProxyBridge {
       const remainder = buf.subarray(idx + 4);
       upstream.off("data", onData);
       if (!/^HTTP\/1\.[01]\s+200\b/i.test(headerPart)) {
+        this._notifyUpstreamError(new Error(`Upstream CONNECT failed: ${headerPart.split("\r\n")[0]}`));
         try { clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n"); } catch {}
         clientSocket.destroy();
         upstream.destroy();
@@ -154,7 +176,8 @@ class ProxyBridge {
     };
 
     upstream.on("data", onData);
-    upstream.on("error", () => {
+    upstream.on("error", (err) => {
+      this._notifyUpstreamError(err);
       if (!connected) {
         try { clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n"); } catch {}
       }

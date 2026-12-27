@@ -220,10 +220,13 @@
       <!-- PROXIES -->
       <section id="view-proxies" class="view">
         <header class="page-header">
-          <div><div class="eyebrow">MẠNG</div><h1>Proxies</h1><p>Kho proxy HTTP/HTTPS/SOCKS5 — hỗ trợ xác thực không popup qua Proxy Bridge nội bộ &amp; kiểm tra GeoIP.</p></div>
-          <div class="page-actions"><button id="new-proxy" class="button button-primary" type="button">＋ Thêm proxy</button></div>
+          <div><div class="eyebrow">MẠNG</div><h1>Proxies</h1><p>Kho proxy HTTP/HTTPS/SOCKS5 — hỗ trợ xác thực không popup qua Proxy Bridge, kiểm tra sức khỏe &amp; tự động xoay khi lỗi.</p></div>
+          <div class="page-actions">
+            <button id="check-all-proxies" class="button button-outline" type="button">✓ Kiểm tra tất cả</button>
+            <button id="new-proxy" class="button button-primary" type="button">＋ Thêm proxy</button>
+          </div>
         </header>
-        <div class="table-wrap"><table class="data-table" id="proxies-table"><thead><tr><th>Tên</th><th>Giá trị</th><th>Kiểm tra gần nhất</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
+        <div class="table-wrap"><table class="data-table" id="proxies-table"><thead><tr><th>Tên</th><th>Giá trị</th><th>Sức khỏe</th><th>Kiểm tra gần nhất</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
       </section>
 
       <!-- WORKFLOWS LIST -->
@@ -439,7 +442,7 @@
             <button id="new-schedule" class="button button-primary" type="button">＋ Thêm lịch</button>
           </div>
         </header>
-        <div class="table-wrap"><table class="data-table" id="schedules-table"><thead><tr><th>Tên</th><th>Flow</th><th>Profiles</th><th>Lịch</th><th>Trạng thái</th><th>Retry</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
+        <div class="table-wrap"><table class="data-table" id="schedules-table"><thead><tr><th>Tên</th><th>Mục tiêu</th><th>Profiles</th><th>Lịch</th><th>Chạy kế tiếp</th><th>Trạng thái</th><th>Retry</th><th>Tạo lúc</th><th></th></tr></thead><tbody></tbody></table></div>
       </section>
 
       <dialog id="schedule-history-dialog">
@@ -553,6 +556,22 @@
           </table>
         </div>
         <div class="panel compact-panel" style="margin-top:16px">
+          <div class="panel-heading">
+            <span>Inbound Webhook Triggers (<code>POST /api/hooks/:slug</code>)</span>
+            <div class="bl-row" style="gap:6px">
+              <button id="refresh-webhooks" class="button button-outline" type="button">↻ Tải lại</button>
+              <button id="new-webhook" class="button button-primary" type="button">＋ Tạo Webhook</button>
+            </div>
+          </div>
+          <p class="field-hint">Kích hoạt Workflow hoặc Crawler từ n8n, Zapier, GitHub Actions hoặc hệ thống ngoài với xác thực <code>X-AutoFlow-Secret</code> hoặc <code>X-AutoFlow-Signature</code> (HMAC-SHA256).</p>
+          <div class="table-wrap" style="margin-top:8px">
+            <table class="data-table" id="webhooks-table">
+              <thead><tr><th>Tên</th><th>Endpoint</th><th>Đích</th><th>Trạng thái</th><th>Lượt gọi</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel compact-panel" style="margin-top:16px">
           <div class="panel-label">VÍ DỤ CURL</div>
           <pre id="developer-curl" class="developer-pre"></pre>
         </div>
@@ -655,6 +674,47 @@
                 </div>
               </div>
 
+              <div class="crawler-section">
+                <div class="panel-heading"><span>4. Mạng, Chặn tài nguyên &amp; Bắt XHR/API</span></div>
+                <div class="crawler-grid">
+                  <label>Chặn tài nguyên (tăng tốc crawl)
+                    <input id="cr-block-types" class="input" placeholder="image, font, media, stylesheet">
+                  </label>
+                  <label>Chặn URL pattern (cách nhau bằng dấu phẩy)
+                    <input id="cr-block-urls" class="input" placeholder="*analytics*, *doubleclick*">
+                  </label>
+                  <label>Bắt API XHR/Fetch khớp URL (tuỳ chọn)
+                    <input id="cr-api-pattern" class="input" placeholder="/api/products hoặc *graphql*">
+                  </label>
+                  <label>Đường dẫn mảng JSON trong API (vd: data.items)
+                    <input id="cr-api-jsonpath" class="input" placeholder="data.items">
+                  </label>
+                  <label>Tự xoay Proxy tối đa khi lỗi
+                    <input id="cr-proxy-retries" class="input" type="number" min="0" max="5" value="0">
+                  </label>
+                </div>
+              </div>
+
+              <div class="crawler-section">
+                <div class="panel-heading">
+                  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0"><input id="cr-dedupe-enabled" type="checkbox"><span>5. Chống trùng lặp &amp; Phát hiện mới (Dedupe / Diff)</span></label>
+                  <button id="cr-clear-seen" class="button button-outline" type="button" title="Xóa bộ nhớ các item đã crawl trước đó">↺ Xóa bộ nhớ trùng (<span id="cr-seen-count">0</span>)</button>
+                </div>
+                <div id="cr-dedupe-body" class="crawler-grid" hidden style="margin-top:8px">
+                  <label>Trường khóa chống trùng (để trống = cả dòng)
+                    <input id="cr-dedupe-keys" class="input" placeholder="sku, title hoặc _url">
+                  </label>
+                  <label>Chế độ xử lý
+                    <select id="cr-dedupe-mode" class="input">
+                      <option value="skip">Bỏ qua item trùng</option>
+                      <option value="notify_changes">Giữ item mới &amp; item thay đổi (_diff)</option>
+                    </select>
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px"><input id="cr-dedupe-persist" type="checkbox" checked><span>Nhớ xuyên suốt các lần chạy (SQLite)</span></label>
+                  <label style="display:flex;align-items:center;gap:6px"><input id="cr-dedupe-notify" type="checkbox"><span>Gửi thông báo khi có item mới</span></label>
+                </div>
+              </div>
+
               <details style="margin-top:10px">
                 <summary class="muted" style="cursor:pointer;font-size:12px">Xem trước JSON cấu hình (chỉ đọc)</summary>
                 <pre id="cr-json-preview" class="developer-pre" style="max-height:180px;margin-top:6px"></pre>
@@ -728,6 +788,30 @@
 
           <button class="button button-primary" type="submit">Lưu cài đặt</button>
           <p class="field-hint" id="settings-hint"></p>
+
+          <div class="panel compact-panel" style="padding:14px 16px;margin-top:14px">
+            <div class="panel-label">BẢO MẬT CREDENTIALS (AES-256-GCM VAULT)</div>
+            <p id="vault-status-text" class="field-hint">Đang kiểm tra trạng thái mã hoá...</p>
+            <div class="bl-row" style="margin-top:8px;gap:8px">
+              <button id="vault-refresh-btn" class="button button-outline" type="button">↻ Kiểm tra Vault</button>
+              <button id="vault-encrypt-btn" class="button button-outline" type="button">🔒 Mã hoá toàn bộ dữ liệu cũ</button>
+            </div>
+          </div>
+
+          <div class="panel compact-panel" style="padding:14px 16px;margin-top:14px">
+            <div class="panel-label">SAO LƯU &amp; KHÔI PHỤC WORKSPACE (.ZIP)</div>
+            <p class="field-hint">Đóng gói toàn bộ SQLite (profiles, workflows, proxies, social, schedules, crawlers, webhooks) + metadata profile (bỏ qua cache nặng <code>user-data/</code>).</p>
+            <div class="bl-row" style="gap:16px;margin-top:8px;flex-wrap:wrap">
+              <label style="display:flex;align-items:center;gap:6px"><input id="backup-include-files" type="checkbox" checked><span>Bao gồm <code>data/files</code></span></label>
+              <label style="display:flex;align-items:center;gap:6px"><input id="backup-include-key" type="checkbox"><span>Kèm khóa <code>.autoflow.key</code> (cẩn trọng khi chia sẻ)</span></label>
+            </div>
+            <div class="bl-row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+              <button id="backup-export-btn" class="button button-primary" type="button">⤓ Tải Backup (.zip)</button>
+              <button id="backup-restore-btn" class="button button-outline" type="button">⤒ Khôi phục từ file .zip</button>
+              <input id="backup-restore-file" type="file" accept=".zip,application/zip" hidden>
+            </div>
+            <p id="backup-status-text" class="field-hint" style="margin-top:6px"></p>
+          </div>
         </form>
       </section>
     </main>

@@ -35,6 +35,8 @@ function applyCommonMeta(step, input, label) {
   const rd = input.stepRetryDelayMs === undefined || input.stepRetryDelayMs === "" ? 1000 : Number(input.stepRetryDelayMs);
   step.stepRetryDelayMs = Number.isInteger(rd) && rd >= 0 && rd <= 60_000 ? rd : 1000;
   step.continueOnError = input.continueOnError === true;
+  step.enableErrorBranch = input.enableErrorBranch === true;
+  step.errorVariable = optionalString(input.errorVariable, 120);
   return step;
 }
 

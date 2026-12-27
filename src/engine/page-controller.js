@@ -1,9 +1,41 @@
 "use strict";
 
 const { queryAllHandles, queryFirstHandle, waitForElement } = require("./selector");
+const {
+  randomBetween,
+  pickBoxPoint,
+  moveMouseHuman,
+  typeHuman,
+  scrollHuman
+} = require("./human-behavior");
 
 const ALLOWED_SCHEMES = new Set(["http:", "https:", "about:"]);
 const MAX_TEXT = 40_000;
+const MAX_CAPTURE_ENTRIES = 200;
+const MAX_CAPTURE_BODY = 512_000;
+
+function matchUrlPattern(url, pattern) {
+  const raw = String(pattern || "").trim();
+  if (!raw || raw === "*") return true;
+  const target = String(url || "");
+  if (raw.startsWith("regex:")) {
+    try { return new RegExp(raw.slice(6), "i").test(target); } catch { return false; }
+  }
+  const rxMatch = raw.match(/^\/(.+)\/([gimsuy]*)$/);
+  if (rxMatch) {
+    try {
+      if (new RegExp(rxMatch[1], rxMatch[2] || "i").test(target)) return true;
+    } catch {}
+    if (/[\\^$+?.()|[\]{}]/.test(rxMatch[1])) return false;
+  }
+  if (raw.includes("*")) {
+    const escaped = raw.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+    try {
+      return new RegExp(`^${escaped}$`, "i").test(target) || new RegExp(escaped, "i").test(target);
+    } catch {}
+  }
+  return target.toLowerCase().includes(raw.toLowerCase());
+}
 
 const DEVICE_PRESETS = {
   "iPhone 11": { width: 414, height: 896, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
@@ -51,15 +83,32 @@ function truncateText(text, limit = MAX_TEXT) {
 }
 
 class PageController {
-  constructor(browser, initialPage = null) {
+  constructor(browser, initialPage = null, { humanMode = false } = {}) {
     this.browser = browser;
     this.currentPage = initialPage || null;
     this.currentFrame = null;
     this.dialogHandler = null;
+    this.humanMode = Boolean(humanMode);
+    this.mousePos = { x: 120, y: 120 };
     this.pageIds = new Map(); // pageId -> Page (for legacy /api/browser/*)
+    this._blockConfig = { enabled: false, resourceTypes: [], urlPatterns: [] };
+    this._blockListeners = new WeakMap();
+    this._capture = {
+      active: false,
+      urlPattern: "",
+      method: "",
+      resourceTypes: ["xhr", "fetch"],
+      parseJson: true,
+      entries: [],
+      listeners: new Map() // page -> handler
+    };
     if (initialPage) {
       this._registerPage(initialPage);
     }
+  }
+
+  setHumanMode(enabled) {
+    this.humanMode = Boolean(enabled);
   }
 
   _registerPage(page, customId = null) {
@@ -68,15 +117,24 @@ class PageController {
     }
     const id = customId || `page_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     this.pageIds.set(id, page);
-    page.once("close", () => {
-      for (const [k, v] of this.pageIds.entries()) {
-        if (v === page) this.pageIds.delete(k);
-      }
-      if (this.currentPage === page) {
-        this.currentPage = null;
-        this.currentFrame = null;
-      }
-    });
+    if (this._blockConfig.enabled) {
+      this._applyResourceBlockToPage(page, this._blockConfig).catch(() => {});
+    }
+    if (this._capture.active) {
+      this._attachCaptureToPage(page);
+    }
+    if (typeof page.once === "function") {
+      page.once("close", () => {
+        for (const [k, v] of this.pageIds.entries()) {
+          if (v === page) this.pageIds.delete(k);
+        }
+        this._capture.listeners.delete(page);
+        if (this.currentPage === page) {
+          this.currentPage = null;
+          this.currentFrame = null;
+        }
+      });
+    }
     return id;
   }
 
@@ -162,14 +220,15 @@ class PageController {
       );
     }
     if (m === "POST" && pathname === "/click") return this.click(body.selector, body, signal);
-    if (m === "POST" && pathname === "/click-at") return this.clickAt(body.x, body.y);
+    if (m === "POST" && pathname === "/click-at") return this.clickAt(body.x, body.y, body, signal);
     if (m === "POST" && pathname === "/hover") return this.hover(body.selector, body, signal);
     if (m === "POST" && pathname === "/scroll") return this.scroll(body, signal);
-    if (m === "POST" && pathname === "/mouse-move") return this.mouseMove(body.x, body.y, body.steps);
+    if (m === "POST" && pathname === "/mouse-move") return this.mouseMove(body.x, body.y, body.steps, body, signal);
     if (m === "POST" && pathname === "/type") return this.type(body.selector, body.text, body, signal);
-    if (m === "POST" && pathname === "/keyboard") return this.keyboardType(body.text);
+    if (m === "POST" && pathname === "/keyboard") return this.keyboardType(body.text, body, signal);
     if (m === "POST" && pathname === "/press") return this.press(body.key, body.selector, body, signal);
     if (m === "POST" && pathname === "/wait") return this.waitFor(body.selector, body, signal);
+    if (m === "POST" && pathname === "/exists") return this.exists(body.selector, body, signal);
     if (m === "POST" && pathname === "/attribute") return this.attribute(body.selector, body.name, body, signal);
     if (m === "POST" && pathname === "/elements") return this.elements(body.selector, body, signal);
     if (m === "POST" && pathname === "/evaluate") return this.evaluate(body.script);
@@ -181,6 +240,19 @@ class PageController {
     if (m === "POST" && pathname === "/zoom") return this.zoom(body.factor);
     if (m === "POST" && pathname === "/emulate") return this.emulate(body.model);
     if (m === "POST" && pathname === "/network-toggle") return this.networkToggle(body.offline);
+    if (m === "POST" && pathname === "/block-resources") return this.setResourceBlock(body);
+    if (m === "POST" && pathname === "/network-capture/start") return this.startNetworkCapture(body);
+    if (m === "GET" && pathname === "/network-capture/entries") {
+      return this.getNetworkCapture({
+        urlPattern: urlObj.searchParams.get("urlPattern") || "",
+        method: urlObj.searchParams.get("method") || "",
+        limit: Number(urlObj.searchParams.get("limit")) || MAX_CAPTURE_ENTRIES,
+        clear: urlObj.searchParams.get("clear") === "true"
+      });
+    }
+    if (m === "POST" && pathname === "/network-capture/clear") return this.clearNetworkCapture();
+    if (m === "POST" && pathname === "/network-capture/stop") return this.stopNetworkCapture();
+    if (m === "POST" && pathname === "/wait-response") return this.waitForResponse(body, signal);
     if (m === "POST" && pathname === "/wait-load") return this.waitLoad(body);
     if (m === "POST" && pathname === "/window-state") return this.windowState(body.state);
     if (m === "GET" && pathname === "/tabs") return this.tabs();
@@ -322,12 +394,29 @@ class PageController {
     const root = await this.activeRoot();
     const page = await this.activePage();
     const handle = await waitForElement(root, selector, { timeout, signal });
+    const useHuman = Boolean(humanClick || this.humanMode);
     try {
       await handle.evaluate((el) => el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" }));
       const btn = ["left", "right", "middle"].includes(button) ? button : "left";
       const clickCount = Math.max(1, Math.min(Number(click_count) || 1, 5));
       const clickDelay = Math.max(0, Math.min(Number(delay) || 0, 5000));
-      if (humanClick && btn === "left" && clickCount === 1 && page.realCursor && root === page) {
+      if (useHuman && root === page && page.mouse && typeof handle.boundingBox === "function") {
+        try {
+          const box = await handle.boundingBox();
+          if (box && box.width > 0 && box.height > 0) {
+            const pt = pickBoxPoint(box);
+            const moved = await moveMouseHuman(page, this.mousePos, pt, { signal });
+            this.mousePos = { x: moved.x, y: moved.y };
+            const holdMs = clickDelay > 0 ? clickDelay : Math.round(randomBetween(40, 115));
+            await page.mouse.click(pt.x, pt.y, { button: btn, clickCount, count: clickCount, delay: holdMs });
+            return this.describe(page);
+          }
+        } catch (err) {
+          if (signal?.aborted) throw err;
+          // Fall through to realCursor / standard click
+        }
+      }
+      if (useHuman && btn === "left" && clickCount === 1 && page.realCursor && root === page) {
         try {
           await page.realCursor.click(handle, { waitForClick: clickDelay });
           return this.describe(page);
@@ -349,18 +438,36 @@ class PageController {
     }
   }
 
-  async clickAt(x, y) {
+  async clickAt(x, y, { humanClick = false } = {}, signal = null) {
     const page = await this.activePage();
-    await page.mouse.click(Number(x), Number(y));
+    const tx = Number(x);
+    const ty = Number(y);
+    if ((humanClick || this.humanMode) && page.mouse) {
+      const moved = await moveMouseHuman(page, this.mousePos, { x: tx, y: ty }, { signal });
+      this.mousePos = { x: moved.x, y: moved.y };
+      await page.mouse.click(tx, ty, { delay: Math.round(randomBetween(40, 110)) });
+      return this.describe(page);
+    }
+    this.mousePos = { x: tx, y: ty };
+    await page.mouse.click(tx, ty);
     return this.describe(page);
   }
 
-  async hover(selector, { timeout = 10_000 } = {}, signal = null) {
+  async hover(selector, { timeout = 10_000, humanHover = false } = {}, signal = null) {
     const root = await this.activeRoot();
     const page = await this.activePage();
     const handle = await waitForElement(root, selector, { timeout, signal });
     try {
       await handle.evaluate((el) => el.scrollIntoView({ behavior: "instant", block: "center" }));
+      if ((humanHover || this.humanMode) && root === page && page.mouse && typeof handle.boundingBox === "function") {
+        const box = await handle.boundingBox().catch(() => null);
+        if (box && box.width > 0 && box.height > 0) {
+          const pt = pickBoxPoint(box);
+          const moved = await moveMouseHuman(page, this.mousePos, pt, { signal });
+          this.mousePos = { x: moved.x, y: moved.y };
+          return this.describe(page);
+        }
+      }
       await handle.hover();
       return this.describe(page);
     } finally {
@@ -368,8 +475,9 @@ class PageController {
     }
   }
 
-  async scroll({ selector = null, delta_x = 0, delta_y = 0, x = null, y = null } = {}, signal = null) {
+  async scroll({ selector = null, delta_x = 0, delta_y = 0, x = null, y = null, humanScroll = false } = {}, signal = null) {
     const page = await this.activePage();
+    const useHuman = Boolean(humanScroll || this.humanMode);
     if (selector) {
       const root = await this.activeRoot();
       const handle = await waitForElement(root, selector, { timeout: 10_000, signal });
@@ -381,10 +489,20 @@ class PageController {
       return this.describe(page);
     }
     if (x != null && y != null && !delta_x && !delta_y) {
-      await page.evaluate((tx, ty) => window.scrollTo(tx, ty), Number(x), Number(y));
+      await page.evaluate((tx, ty) => window.scrollTo({ left: tx, top: ty, behavior: "smooth" }), Number(x), Number(y));
     } else {
-      if (x != null && y != null) await page.mouse.move(Number(x), Number(y));
-      if (typeof page.mouse.wheel === "function") {
+      if (x != null && y != null) {
+        if (useHuman && page.mouse) {
+          const moved = await moveMouseHuman(page, this.mousePos, { x: Number(x), y: Number(y) }, { signal });
+          this.mousePos = { x: moved.x, y: moved.y };
+        } else {
+          await page.mouse.move(Number(x), Number(y));
+          this.mousePos = { x: Number(x), y: Number(y) };
+        }
+      }
+      if (useHuman) {
+        await scrollHuman(page, Number(delta_x) || 0, Number(delta_y) || 0, { signal });
+      } else if (typeof page.mouse?.wheel === "function") {
         await page.mouse.wheel({ deltaX: Number(delta_x) || 0, deltaY: Number(delta_y) || 0 });
       } else {
         await page.evaluate((dx, dy) => window.scrollBy(dx, dy), Number(delta_x) || 0, Number(delta_y) || 0);
@@ -393,18 +511,27 @@ class PageController {
     return this.describe(page);
   }
 
-  async mouseMove(x, y, steps = 1) {
+  async mouseMove(x, y, steps = 1, { bezier = false } = {}, signal = null) {
     const page = await this.activePage();
-    await page.mouse.move(Number(x), Number(y), { steps: Math.max(1, Math.min(Number(steps) || 1, 100)) });
-    return { ...(await this.describe(page)), x: Number(x), y: Number(y) };
+    const tx = Number(x);
+    const ty = Number(y);
+    if (bezier || this.humanMode) {
+      const moved = await moveMouseHuman(page, this.mousePos, { x: tx, y: ty }, { steps: Number(steps) > 1 ? Number(steps) : 0, signal });
+      this.mousePos = { x: moved.x, y: moved.y };
+      return { ...(await this.describe(page)), x: moved.x, y: moved.y, steps: moved.steps, bezier: true };
+    }
+    await page.mouse.move(tx, ty, { steps: Math.max(1, Math.min(Number(steps) || 1, 100)) });
+    this.mousePos = { x: tx, y: ty };
+    return { ...(await this.describe(page)), x: tx, y: ty };
   }
 
-  async type(selector, text = "", { submit = false, clear = true, timeout = 10_000, delay = 0 } = {}, signal = null) {
+  async type(selector, text = "", { submit = false, clear = true, timeout = 10_000, delay = 0, humanType: useHumanOpt = false, humanTypos = false } = {}, signal = null) {
     const root = await this.activeRoot();
     const page = await this.activePage();
     const handle = await waitForElement(root, selector, { timeout, signal });
     const value = String(text ?? "");
     const typingDelay = Math.max(0, Math.min(Number(delay) || 0, 2000));
+    const useHuman = Boolean(useHumanOpt || this.humanMode);
     try {
       await handle.evaluate((el, doClear) => {
         el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
@@ -430,7 +557,15 @@ class PageController {
       }
 
       if (value) {
-        await page.keyboard.type(value, { delay: typingDelay });
+        if (useHuman) {
+          await typeHuman(page, value, {
+            baseDelay: typingDelay > 0 ? typingDelay : 75,
+            typoRate: humanTypos ? 0.03 : 0,
+            signal
+          });
+        } else {
+          await page.keyboard.type(value, { delay: typingDelay });
+        }
       }
       if (submit) {
         await page.keyboard.press("Enter");
@@ -441,9 +576,14 @@ class PageController {
     }
   }
 
-  async keyboardType(text = "") {
+  async keyboardType(text = "", { humanType: useHumanOpt = false, humanTypos = false, delay = 0 } = {}, signal = null) {
     const page = await this.activePage();
-    await page.keyboard.type(String(text ?? ""));
+    const value = String(text ?? "");
+    if (useHumanOpt || this.humanMode) {
+      await typeHuman(page, value, { baseDelay: Number(delay) || 75, typoRate: humanTypos ? 0.03 : 0, signal });
+      return this.describe(page);
+    }
+    await page.keyboard.type(value, delay > 0 ? { delay: Number(delay) } : undefined);
     return this.describe(page);
   }
 
@@ -468,6 +608,17 @@ class PageController {
     const handle = await waitForElement(root, selector, { timeout, signal });
     await handle.dispose().catch(() => {});
     return this.describe(page);
+  }
+
+  async exists(selector, { timeout = 3_000 } = {}, signal = null) {
+    const root = await this.activeRoot();
+    try {
+      const handle = await waitForElement(root, selector, { timeout, signal });
+      await handle.dispose().catch(() => {});
+      return { exists: true };
+    } catch {
+      return { exists: false };
+    }
   }
 
   async attribute(selector, name, { timeout = 10_000, multiple = false } = {}, signal = null) {
@@ -687,6 +838,231 @@ class PageController {
     return { offline: Boolean(offline) };
   }
 
+  // --- Resource Blocker & XHR/Fetch API Sniffer ---
+
+  async _applyResourceBlockToPage(page, config) {
+    if (!page || page.isClosed?.()) return;
+    const prev = this._blockListeners.get(page);
+    if (prev && typeof page.off === "function") {
+      page.off("request", prev);
+      this._blockListeners.delete(page);
+    }
+
+    const enabled = Boolean(config?.enabled && (config.resourceTypes.length || config.urlPatterns.length));
+    if (!enabled) {
+      if (typeof page.setRequestInterception === "function") {
+        await page.setRequestInterception(false).catch(() => {});
+      }
+      return;
+    }
+
+    if (typeof page.setRequestInterception === "function") {
+      await page.setRequestInterception(true).catch(() => {});
+    }
+    const typeSet = new Set(config.resourceTypes.map((t) => String(t).toLowerCase()));
+    const patterns = config.urlPatterns;
+    const listener = (req) => {
+      try {
+        if (typeof req.isInterceptResolutionHandled === "function" && req.isInterceptResolutionHandled()) return;
+        const rType = typeof req.resourceType === "function" ? String(req.resourceType() || "").toLowerCase() : "";
+        const rUrl = typeof req.url === "function" ? String(req.url() || "") : "";
+        const blockByType = typeSet.size > 0 && typeSet.has(rType);
+        const blockByUrl = patterns.some((pat) => matchUrlPattern(rUrl, pat));
+        if (blockByType || blockByUrl) {
+          req.abort("blockedbyclient").catch(() => {});
+        } else {
+          req.continue().catch(() => {});
+        }
+      } catch {}
+    };
+    if (typeof page.on === "function") {
+      page.on("request", listener);
+      this._blockListeners.set(page, listener);
+    }
+  }
+
+  async setResourceBlock({ enabled = true, resourceTypes = [], urlPatterns = [] } = {}) {
+    const allowedTypes = new Set(["image", "media", "font", "stylesheet", "script", "other", "ping", "eventsource"]);
+    const rawTypes = Array.isArray(resourceTypes) ? resourceTypes : String(resourceTypes || "").split(/[,;\s]+/);
+    const types = [...new Set(rawTypes.map((s) => String(s || "").trim().toLowerCase()).filter((s) => allowedTypes.has(s)))];
+    const rawPatterns = Array.isArray(urlPatterns) ? urlPatterns : String(urlPatterns || "").split(/[\r\n,]+/);
+    const patterns = rawPatterns.map((s) => String(s || "").trim()).filter(Boolean).slice(0, 100);
+    const active = Boolean(enabled) && (types.length > 0 || patterns.length > 0);
+    this._blockConfig = { enabled: active, resourceTypes: types, urlPatterns: patterns };
+
+    const pages = await this.openPages();
+    for (const p of pages) {
+      await this._applyResourceBlockToPage(p, this._blockConfig);
+    }
+    return { enabled: active, resourceTypes: types, urlPatterns: patterns, pagesUpdated: pages.length };
+  }
+
+  _attachCaptureToPage(page) {
+    if (!page || page.isClosed?.() || this._capture.listeners.has(page)) return;
+    if (typeof page.on !== "function") return;
+    const handler = async (response) => {
+      if (!this._capture.active) return;
+      try {
+        const req = typeof response.request === "function" ? response.request() : null;
+        const rType = req ? String(typeof req.resourceType === "function" ? req.resourceType() : (req.resourceType || "xhr")).toLowerCase() : "xhr";
+        const method = req ? String(typeof req.method === "function" ? req.method() : (req.method || "GET")).toUpperCase() : "GET";
+        const url = typeof response.url === "function" ? String(response.url() || "") : "";
+        const status = typeof response.status === "function" ? Number(response.status()) : 0;
+
+        if (this._capture.resourceTypes.length && !this._capture.resourceTypes.includes("all") && !this._capture.resourceTypes.includes(rType)) {
+          return;
+        }
+        if (this._capture.method && method !== this._capture.method) return;
+        if (this._capture.urlPattern && !matchUrlPattern(url, this._capture.urlPattern)) return;
+
+        const headers = typeof response.headers === "function" ? (response.headers() || {}) : {};
+        const contentType = String(headers["content-type"] || headers["Content-Type"] || "");
+        let body = "";
+        let json = null;
+        try {
+          if (status !== 204 && status !== 304 && typeof response.text === "function") {
+            const raw = await response.text();
+            body = raw.length > MAX_CAPTURE_BODY ? raw.slice(0, MAX_CAPTURE_BODY) : raw;
+            if (this._capture.parseJson && (contentType.includes("json") || /^\s*[\[{]/.test(body))) {
+              try { json = JSON.parse(body); } catch {}
+            }
+          }
+        } catch {}
+
+        this._capture.entries.push({
+          id: `net_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          url,
+          method,
+          status,
+          resourceType: rType,
+          contentType,
+          headers,
+          body,
+          json,
+          at: new Date().toISOString()
+        });
+        if (this._capture.entries.length > MAX_CAPTURE_ENTRIES) {
+          this._capture.entries.splice(0, this._capture.entries.length - MAX_CAPTURE_ENTRIES);
+        }
+      } catch {}
+    };
+    page.on("response", handler);
+    this._capture.listeners.set(page, handler);
+  }
+
+  async startNetworkCapture({ urlPattern = "", method = "", resourceTypes = ["xhr", "fetch"], parseJson = true, clear = false } = {}) {
+    const rawTypes = Array.isArray(resourceTypes) ? resourceTypes : String(resourceTypes || "xhr,fetch").split(/[,;\s]+/);
+    const types = rawTypes.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
+    this._capture.active = true;
+    this._capture.urlPattern = String(urlPattern || "").trim();
+    this._capture.method = String(method || "").trim().toUpperCase();
+    this._capture.resourceTypes = types.length ? types : ["xhr", "fetch"];
+    this._capture.parseJson = parseJson !== false;
+    if (clear) this._capture.entries = [];
+
+    const pages = await this.openPages();
+    for (const p of pages) this._attachCaptureToPage(p);
+    return {
+      active: true,
+      urlPattern: this._capture.urlPattern,
+      method: this._capture.method,
+      resourceTypes: this._capture.resourceTypes,
+      buffered: this._capture.entries.length
+    };
+  }
+
+  getNetworkCapture({ urlPattern = "", method = "", limit = MAX_CAPTURE_ENTRIES, clear = false } = {}) {
+    let items = this._capture.entries;
+    const pat = String(urlPattern || "").trim();
+    const meth = String(method || "").trim().toUpperCase();
+    if (pat) items = items.filter((e) => matchUrlPattern(e.url, pat));
+    if (meth) items = items.filter((e) => e.method === meth);
+    const max = Math.max(1, Math.min(MAX_CAPTURE_ENTRIES, Number(limit) || MAX_CAPTURE_ENTRIES));
+    const sliced = items.slice(-max);
+    if (clear) this._capture.entries = [];
+    return { active: this._capture.active, count: sliced.length, entries: sliced };
+  }
+
+  clearNetworkCapture() {
+    const cleared = this._capture.entries.length;
+    this._capture.entries = [];
+    return { active: this._capture.active, cleared };
+  }
+
+  stopNetworkCapture() {
+    this._capture.active = false;
+    for (const [page, handler] of this._capture.listeners.entries()) {
+      try { if (typeof page.off === "function") page.off("response", handler); } catch {}
+    }
+    this._capture.listeners.clear();
+    return { active: false, buffered: this._capture.entries.length };
+  }
+
+  async waitForResponse({ urlPattern = "", method = "", statusCode = 0, timeout = 15_000, parseJson = true } = {}, signal = null) {
+    const page = await this.activePage();
+    if (typeof page.on !== "function") {
+      throw new Error("Trình duyệt hiện tại không hỗ trợ lắng nghe response");
+    }
+    const wantMethod = String(method || "").trim().toUpperCase();
+    const wantStatus = Number(statusCode) || 0;
+    const waitMs = Math.max(500, Math.min(120_000, Number(timeout) || 15_000));
+
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(new Error("Đã dừng chờ response"));
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (typeof page.off === "function") page.off("response", onResp);
+        if (signal) signal.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error("Đã dừng chờ response"));
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(`Hết thời gian chờ response khớp "${urlPattern || "*"}" (${waitMs}ms)`));
+      }, waitMs);
+
+      const onResp = async (response) => {
+        if (settled) return;
+        try {
+          const url = typeof response.url === "function" ? String(response.url() || "") : "";
+          const req = typeof response.request === "function" ? response.request() : null;
+          const m = req ? String(typeof req.method === "function" ? req.method() : (req.method || "GET")).toUpperCase() : "GET";
+          const st = typeof response.status === "function" ? Number(response.status()) : 0;
+          if (urlPattern && !matchUrlPattern(url, urlPattern)) return;
+          if (wantMethod && m !== wantMethod) return;
+          if (wantStatus > 0 && st !== wantStatus) return;
+
+          settled = true;
+          cleanup();
+          const headers = typeof response.headers === "function" ? (response.headers() || {}) : {};
+          const contentType = String(headers["content-type"] || headers["Content-Type"] || "");
+          let body = "";
+          let json = null;
+          try {
+            if (st !== 204 && st !== 304 && typeof response.text === "function") {
+              const raw = await response.text();
+              body = raw.length > MAX_CAPTURE_BODY ? raw.slice(0, MAX_CAPTURE_BODY) : raw;
+              if (parseJson !== false && (contentType.includes("json") || /^\s*[\[{]/.test(body))) {
+                try { json = JSON.parse(body); } catch {}
+              }
+            }
+          } catch {}
+          resolve({ url, method: m, status: st, contentType, headers, body, json, at: new Date().toISOString() });
+        } catch {}
+      };
+
+      page.on("response", onResp);
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
   async waitLoad({ wait_until = "load", timeout = 30_000 } = {}) {
     const page = await this.activePage();
     const state = String(wait_until || "load").toLowerCase();
@@ -787,4 +1163,4 @@ class PageController {
   }
 }
 
-module.exports = { PageController, checkUrl, mapWaitUntil, DEVICE_PRESETS };
+module.exports = { PageController, checkUrl, mapWaitUntil, matchUrlPattern, DEVICE_PRESETS };

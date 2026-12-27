@@ -1,6 +1,6 @@
 {
   "name": "autoflow",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "description": "Standalone Anti-Detect Chrome Multi-Profile & Visual Automation Studio",
   "main": "./src/main/standalone.js",
   "engines": {

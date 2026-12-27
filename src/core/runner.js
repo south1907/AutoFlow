@@ -274,20 +274,21 @@ async function executeStep(client, profile, step, signal, context, { filesRoot, 
       const x = Number(resolved.x);
       const y = Number(resolved.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`click_at: tọa độ không hợp lệ (${resolved.x}, ${resolved.y})`);
-      return client.page(profile, "POST", "/click-at", { x, y }, signal);
+      return client.page(profile, "POST", "/click-at", { x, y, humanClick: resolved.humanClick === true }, signal);
     }
     case "hover":
-      return client.page(profile, "POST", "/hover", { selector: sel.selector, timeout: sel.timeout }, signal);
+      return client.page(profile, "POST", "/hover", { selector: sel.selector, timeout: sel.timeout, humanHover: resolved.humanHover === true }, signal);
     case "scroll":
       return client.page(profile, "POST", "/scroll", {
         selector: sel.selector || null,
         delta_x: resolved.delta_x || 0,
         delta_y: resolved.delta_y || 0,
         x: resolved.x,
-        y: resolved.y
+        y: resolved.y,
+        humanScroll: resolved.humanScroll === true
       }, signal);
     case "mouse_move":
-      return client.page(profile, "POST", "/mouse-move", { x: resolved.x, y: resolved.y, steps: resolved.steps || 1 }, signal);
+      return client.page(profile, "POST", "/mouse-move", { x: resolved.x, y: resolved.y, steps: resolved.steps || 1, bezier: resolved.bezier === true }, signal);
     case "type":
       return client.page(profile, "POST", "/type", {
         selector: sel.selector,
@@ -295,10 +296,17 @@ async function executeStep(client, profile, step, signal, context, { filesRoot, 
         submit: resolved.submit,
         clear: resolved.clear !== false && resolved.clearValue !== false,
         timeout: sel.timeout,
-        delay: Number(resolved.typingDelay) || 0
+        delay: Number(resolved.typingDelay) || 0,
+        humanType: resolved.humanType === true,
+        humanTypos: resolved.humanTypos === true
       }, signal);
     case "keyboard":
-      return client.page(profile, "POST", "/keyboard", { text: resolved.text }, signal);
+      return client.page(profile, "POST", "/keyboard", {
+        text: resolved.text,
+        humanType: resolved.humanType === true,
+        humanTypos: resolved.humanTypos === true,
+        delay: Number(resolved.typingDelay) || 0
+      }, signal);
     case "press":
       return client.page(profile, "POST", "/press", { key: resolved.key }, signal);
     case "wait":
@@ -440,6 +448,52 @@ async function executeStep(client, profile, step, signal, context, { filesRoot, 
       return client.page(profile, "POST", "/emulate", { model: resolved.deviceModel || resolved.model || "iPhone 11" }, signal);
     case "network_toggle":
       return client.page(profile, "POST", "/network-toggle", { offline: resolved.offline === true }, signal);
+    case "resource_block":
+      return client.page(profile, "POST", "/block-resources", {
+        enabled: resolved.enabled !== false,
+        resourceTypes: resolved.resourceTypes || [],
+        urlPatterns: resolved.urlPatterns || ""
+      }, signal);
+    case "network_sniffer": {
+      const mode = String(resolved.mode || "start").toLowerCase();
+      if (mode === "start") {
+        return client.page(profile, "POST", "/network-capture/start", {
+          urlPattern: resolved.urlPattern || "",
+          method: resolved.method || "",
+          resourceTypes: resolved.resourceTypes || "xhr,fetch",
+          parseJson: resolved.parseJson !== false,
+          clear: resolved.clear === true
+        }, signal);
+      }
+      if (mode === "clear") {
+        return client.page(profile, "POST", "/network-capture/clear", {}, signal);
+      }
+      if (mode === "stop") {
+        const res = await client.page(profile, "POST", "/network-capture/stop", {}, signal);
+        return res;
+      }
+      const qs = new URLSearchParams();
+      if (resolved.urlPattern) qs.set("urlPattern", resolved.urlPattern);
+      if (resolved.method) qs.set("method", resolved.method);
+      if (resolved.clear) qs.set("clear", "true");
+      const res = await client.page(profile, "GET", `/network-capture/entries?${qs}`, undefined, signal);
+      const entries = Array.isArray(res?.entries) ? res.entries : [];
+      maybeAssign(resolved, context, entries);
+      return res;
+    }
+    case "wait_response": {
+      const res = await client.page(profile, "POST", "/wait-response", {
+        urlPattern: resolved.urlPattern || "",
+        method: resolved.method || "",
+        statusCode: Number(resolved.statusCode) || 0,
+        timeout: resolved.timeout || 15_000,
+        parseJson: resolved.parseJson !== false
+      }, signal);
+      maybeAssign(resolved, context, res?.json !== null && res?.json !== undefined ? res.json : res);
+      return res;
+    }
+    case "throw_error":
+      throw new Error(String(resolved.message || "Lỗi do người dùng phát ra"));
     case "tab_loaded":
       return client.page(profile, "POST", "/wait-load", {
         wait_until: resolved.waitForNavigation || "load",
@@ -552,14 +606,58 @@ async function executeStep(client, profile, step, signal, context, { filesRoot, 
       if (!runner?.flowResolver) throw new Error("execute_workflow: chưa gắn flow store");
       const childFlow = runner.flowResolver(resolved.workflowId);
       if (!childFlow) throw new Error(`Không tìm thấy workflow ${resolved.workflowId}`);
+      const stack = Array.isArray(context._callStack) ? context._callStack : [];
+      if (stack.includes(childFlow.id)) {
+        throw new Error(`Phát hiện đệ quy workflow vòng lặp: ${[...stack, childFlow.id].join(" -> ")}`);
+      }
+      if (stack.length >= 8) {
+        throw new Error("Vượt quá độ sâu lồng nhau tối đa của workflow con (8 cấp)");
+      }
+      let mappedInputs = {};
+      if (step.inputMapping && String(step.inputMapping).trim()) {
+        let parsed;
+        try {
+          parsed = typeof step.inputMapping === "object" ? step.inputMapping : JSON.parse(String(step.inputMapping));
+        } catch {
+          throw new Error("execute_workflow: inputMapping phải là JSON object hợp lệ");
+        }
+        mappedInputs = deepSubstitute(parsed, context);
+      }
+      const childVars = resolved.isolateVariables === true
+        ? { ...mappedInputs }
+        : { ...context.variables, ...mappedInputs };
       const childRun = await runner.runNested(childFlow, profile, {
-        variables: { ...context.variables },
+        variables: childVars,
         signal,
-        parentRunId: context.parentRunId
+        parentRunId: context.parentRunId,
+        callStack: [...stack, childFlow.id]
       });
-      Object.assign(context.variables, childRun.variables || {});
       if (childRun.status !== "success") throw new Error(childRun.error || "Workflow con thất bại");
-      return { workflowId: resolved.workflowId, status: childRun.status, entries: childRun.entries?.length || 0 };
+      const outVars = childRun.variables || {};
+      let outputMapping = null;
+      if (step.outputMapping && String(step.outputMapping).trim()) {
+        try {
+          outputMapping = typeof step.outputMapping === "object" ? step.outputMapping : JSON.parse(String(step.outputMapping));
+        } catch {
+          throw new Error("execute_workflow: outputMapping phải là JSON object hợp lệ");
+        }
+      }
+      if (outputMapping && Object.keys(outputMapping).length) {
+        for (const [childKey, parentKey] of Object.entries(outputMapping)) {
+          if (!parentKey) continue;
+          setPath(context.variables, String(parentKey), getPath(outVars, String(childKey)));
+        }
+      } else if (resolved.isolateVariables !== true) {
+        Object.assign(context.variables, outVars);
+      }
+      maybeAssign(resolved, context, outVars);
+      return {
+        workflowId: resolved.workflowId,
+        workflowName: childFlow.name,
+        status: childRun.status,
+        entries: childRun.entries?.length || 0,
+        variables: outVars
+      };
     }
     case "tab_url": {
       const tabs = await client.page(profile, "GET", "/tabs", undefined, signal);
@@ -891,6 +989,26 @@ class FlowRunner {
       if (step.delay > 0) await pause(step.delay, signal);
       return result;
     } catch (error) {
+      const hasErrorEdge = Boolean(out && out.get(`${step.id}:error`));
+      if (hasErrorEdge && !signal.aborted && error?.code !== "WORKFLOW_STOP") {
+        const errPayload = {
+          message: error.message,
+          stepId: step.id,
+          stepType: step.type,
+          at: new Date().toISOString()
+        };
+        entry.status = "caught";
+        entry.error = error.message;
+        entry.caughtByErrorBranch = true;
+        setPath(context.variables, "$lastError", errPayload);
+        if (step.errorVariable) {
+          setPath(context.variables, step.errorVariable, errPayload);
+        }
+        const caughtRes = { caught: true, branch: "error", error: errPayload };
+        entry.result = caughtRes;
+        context.steps[step.id] = caughtRes;
+        return caughtRes;
+      }
       if (step.continueOnError && !signal.aborted && error?.code !== "WORKFLOW_STOP") {
         entry.status = "skipped";
         entry.error = error.message;
@@ -1107,6 +1225,11 @@ class FlowRunner {
 
       const result = await this.runSingle(run, flow, step, signal, context, out, byId);
       if (result?.end) return { end: true };
+      if (result?.caught && result?.branch === "error") {
+        current = this.nextNode(out, step.id, "error");
+        if (!current) return { next: "end" };
+        continue;
+      }
       if (BRANCH_TYPES.has(step.type)) {
         const handle = result?.branch === "false" ? "false" : "true";
         current = this.nextNode(out, step.id, handle);
@@ -1119,12 +1242,13 @@ class FlowRunner {
     return { next: current };
   }
 
-  async runNested(flow, profile, { variables = {}, signal } = {}) {
+  async runNested(flow, profile, { variables = {}, signal, callStack = null } = {}) {
     const run = {
       id: randomUUID(), flowId: flow.id, flowName: flow.name, profile, batchId: null,
       status: "running", currentStep: -1, totalSteps: flow.steps.length,
       startedAt: new Date().toISOString(), finishedAt: null, entries: [], error: null,
-      variables: { ...(flow.variables || {}), ...variables }, nested: true
+      variables: { ...(flow.variables || {}), ...variables }, nested: true,
+      callStack: Array.isArray(callStack) ? callStack : [flow.id]
     };
     this.runs.set(run.id, run);
     try {
@@ -1150,6 +1274,7 @@ class FlowRunner {
     const storage = this.storageProvider ? this.storageProvider() : {};
     const { common, social } = this.resolveSocialBundle(run.profile);
     const context = buildContext(flow, { profile: run.profile, variables: run.variables, storage, common, social });
+    context._callStack = Array.isArray(run.callStack) ? [...run.callStack] : [flow.id];
     const out = this.outgoingMap(flow);
     const byId = new Map(flow.steps.map((step) => [step.id, step]));
     let finalStatus = "error";

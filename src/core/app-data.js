@@ -3,6 +3,8 @@
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { openDatabase, defaultDataDir } = require("./db");
+const { SENSITIVE_SETTINGS_KEYS } = require("./crypto-vault");
+const { validateCron, nextScheduleRun } = require("./cron");
 
 function jsonSafe(value, seen = new WeakSet()) {
   if (typeof value === "bigint") return String(value);
@@ -26,8 +28,9 @@ function resolveDb(dbOrDir) {
 }
 
 class SettingsStore {
-  constructor(dbOrDir) {
+  constructor(dbOrDir, { vault = null } = {}) {
     this.db = resolveDb(dbOrDir);
+    this.vault = vault;
     this.defaults = {
       concurrency: 2,
       chromeExecutablePath: process.env.CHROME_PATH || "",
@@ -49,14 +52,18 @@ class SettingsStore {
     const rows = this.db.prepare("SELECT key, value FROM settings").all();
     const data = { ...this.defaults };
     for (const row of rows) {
+      let rawVal = row.value;
+      if (SENSITIVE_SETTINGS_KEYS.has(row.key) && this.vault && rawVal) {
+        rawVal = this.vault.decrypt(rawVal);
+      }
       if (row.key === "concurrency") {
-        const n = Number(row.value);
+        const n = Number(rawVal);
         data.concurrency = Number.isFinite(n) ? n : data.concurrency;
       } else {
         try {
-          data[row.key] = JSON.parse(row.value);
+          data[row.key] = JSON.parse(rawVal);
         } catch {
-          data[row.key] = row.value;
+          data[row.key] = rawVal;
         }
       }
     }
@@ -95,7 +102,11 @@ class SettingsStore {
     const tx = this.db.transaction(() => {
       for (const [key, value] of Object.entries(data)) {
         if (value === undefined) continue;
-        upsert.run(key, typeof value === "string" ? value : JSON.stringify(value));
+        let stored = typeof value === "string" ? value : JSON.stringify(value);
+        if (SENSITIVE_SETTINGS_KEYS.has(key) && this.vault && stored) {
+          stored = this.vault.encrypt(stored);
+        }
+        upsert.run(key, stored);
       }
     });
     tx();
@@ -152,16 +163,22 @@ class SettingsStore {
 }
 
 class ProxyStore {
-  constructor(dbOrDir) {
+  constructor(dbOrDir, { vault = null } = {}) {
     this.db = resolveDb(dbOrDir);
+    this.vault = vault;
   }
 
   _rowToItem(row) {
+    const decrypted = this.vault ? this.vault.decrypt(row.value) : row.value;
     return {
       id: row.id,
       name: row.name,
-      value: row.value,
+      value: decrypted,
       notes: row.notes || "",
+      status: row.status || "unknown",
+      failCount: Number(row.fail_count) || 0,
+      disabledUntil: row.disabled_until || null,
+      lastLatencyMs: row.last_latency_ms != null ? Number(row.last_latency_ms) : null,
       lastCheck: row.last_check ? JSON.parse(row.last_check) : null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
@@ -177,29 +194,43 @@ class ProxyStore {
     const value = String(input.value || "").trim();
     if (!value) throw new Error("Giá trị proxy không được để trống");
     if (value.length > 500) throw new Error("Proxy quá dài");
-    const existing = id ? this.db.prepare("SELECT * FROM proxies WHERE id = ?").get(id) : null;
-    if (id && !existing) return null;
+    const existingRow = id ? this.db.prepare("SELECT * FROM proxies WHERE id = ?").get(id) : null;
+    if (id && !existingRow) return null;
+    const existing = existingRow ? this._rowToItem(existingRow) : null;
     const now = new Date().toISOString();
     const item = {
       id: id || (typeof input.id === "string" && input.id ? input.id : randomUUID()),
       name: String(input.name || value).slice(0, 120),
       value,
-      notes: String(input.notes || "").slice(0, 500),
-      lastCheck: input.lastCheck !== undefined ? input.lastCheck : (existing ? this._rowToItem(existing).lastCheck : null),
-      createdAt: existing?.created_at || input.createdAt || now,
+      notes: String(input.notes ?? existing?.notes ?? "").slice(0, 500),
+      status: ["healthy", "degraded", "dead", "unknown"].includes(String(input.status || ""))
+        ? String(input.status)
+        : (existing?.status || "unknown"),
+      failCount: input.failCount !== undefined ? Math.max(0, Number(input.failCount) || 0) : (existing?.failCount || 0),
+      disabledUntil: input.disabledUntil !== undefined ? input.disabledUntil : (existing?.disabledUntil ?? null),
+      lastLatencyMs: input.lastLatencyMs !== undefined ? input.lastLatencyMs : (existing?.lastLatencyMs ?? null),
+      lastCheck: input.lastCheck !== undefined ? input.lastCheck : (existing?.lastCheck ?? null),
+      createdAt: existing?.createdAt || input.createdAt || now,
       updatedAt: now
     };
+    const storedValue = this.vault ? this.vault.encrypt(item.value) : item.value;
     this.db.prepare(`
-      INSERT INTO proxies(id, name, value, notes, last_check, created_at, updated_at)
-      VALUES(@id, @name, @value, @notes, @last_check, @created_at, @updated_at)
+      INSERT INTO proxies(id, name, value, notes, status, fail_count, disabled_until, last_latency_ms, last_check, created_at, updated_at)
+      VALUES(@id, @name, @value, @notes, @status, @fail_count, @disabled_until, @last_latency_ms, @last_check, @created_at, @updated_at)
       ON CONFLICT(id) DO UPDATE SET
         name = excluded.name, value = excluded.value, notes = excluded.notes,
+        status = excluded.status, fail_count = excluded.fail_count,
+        disabled_until = excluded.disabled_until, last_latency_ms = excluded.last_latency_ms,
         last_check = excluded.last_check, created_at = excluded.created_at, updated_at = excluded.updated_at
     `).run({
       id: item.id,
       name: item.name,
-      value: item.value,
+      value: storedValue,
       notes: item.notes,
+      status: item.status,
+      fail_count: item.failCount,
+      disabled_until: item.disabledUntil,
+      last_latency_ms: item.lastLatencyMs,
       last_check: item.lastCheck != null ? JSON.stringify(item.lastCheck) : null,
       created_at: item.createdAt,
       updated_at: item.updatedAt
@@ -407,10 +438,12 @@ class ScheduleStore {
   }
 
   _rowToItem(row) {
-    return {
+    const item = {
       id: row.id,
       name: row.name,
-      flowId: row.flow_id,
+      targetType: row.target_type === "crawler" ? "crawler" : "flow",
+      flowId: row.flow_id || "",
+      crawlerId: row.crawler_id || null,
       profiles: JSON.parse(row.profiles_json || "[]"),
       kind: row.kind,
       cron: row.cron || "",
@@ -431,6 +464,8 @@ class ScheduleStore {
       createdAt: row.created_at,
       updatedAt: row.updated_at
     };
+    item.nextRunAt = nextScheduleRun(item);
+    return item;
   }
 
   all() {
@@ -445,18 +480,19 @@ class ScheduleStore {
   _save(item) {
     this.db.prepare(`
       INSERT INTO schedules(
-        id, name, flow_id, kind, cron, interval_minutes, enabled, catch_up, close_profile_after,
+        id, name, target_type, flow_id, crawler_id, kind, cron, interval_minutes, enabled, catch_up, close_profile_after,
         retry_count, retry_backoff_seconds, last_run_at, last_finished_at, last_status,
         last_error, last_run_id, retry_attempt, retry_at, profiles_json, run_history_json,
         created_at, updated_at
       ) VALUES(
-        @id, @name, @flow_id, @kind, @cron, @interval_minutes, @enabled, @catch_up, @close_profile_after,
+        @id, @name, @target_type, @flow_id, @crawler_id, @kind, @cron, @interval_minutes, @enabled, @catch_up, @close_profile_after,
         @retry_count, @retry_backoff_seconds, @last_run_at, @last_finished_at, @last_status,
         @last_error, @last_run_id, @retry_attempt, @retry_at, @profiles_json, @run_history_json,
         @created_at, @updated_at
       )
       ON CONFLICT(id) DO UPDATE SET
-        name = excluded.name, flow_id = excluded.flow_id, kind = excluded.kind, cron = excluded.cron,
+        name = excluded.name, target_type = excluded.target_type, flow_id = excluded.flow_id, crawler_id = excluded.crawler_id,
+        kind = excluded.kind, cron = excluded.cron,
         interval_minutes = excluded.interval_minutes, enabled = excluded.enabled, catch_up = excluded.catch_up,
         close_profile_after = excluded.close_profile_after,
         retry_count = excluded.retry_count, retry_backoff_seconds = excluded.retry_backoff_seconds,
@@ -468,7 +504,9 @@ class ScheduleStore {
     `).run({
       id: item.id,
       name: item.name,
-      flow_id: item.flowId,
+      target_type: item.targetType === "crawler" ? "crawler" : "flow",
+      flow_id: item.flowId || "",
+      crawler_id: item.crawlerId || null,
       kind: item.kind,
       cron: item.cron || "",
       interval_minutes: item.intervalMinutes,
@@ -489,25 +527,37 @@ class ScheduleStore {
       created_at: item.createdAt,
       updated_at: item.updatedAt
     });
+    item.nextRunAt = nextScheduleRun(item);
     return item;
   }
 
   put(input, id) {
+    const targetType = input?.targetType === "crawler" ? "crawler" : "flow";
     const flowId = String(input?.flowId || "").trim();
-    if (!flowId) throw new Error("flowId bắt buộc");
-    const profiles = Array.isArray(input.profiles) ? input.profiles.map(String).filter(Boolean) : [];
-    if (!profiles.length) throw new Error("Cần ít nhất một profile");
+    const crawlerId = String(input?.crawlerId || "").trim() || null;
+    if (targetType === "flow" && !flowId) throw new Error("flowId bắt buộc");
+    if (targetType === "crawler" && !crawlerId) throw new Error("crawlerId bắt buộc");
+    const profiles = Array.isArray(input?.profiles) ? input.profiles.map(String).filter(Boolean) : [];
+    if (targetType === "flow" && !profiles.length) throw new Error("Cần ít nhất một profile");
     const kind = input.kind === "cron" ? "cron" : "interval";
+    let cronExpr = "";
+    if (kind === "cron") {
+      cronExpr = String(input.cron || "0 * * * *").trim().slice(0, 80);
+      const checked = validateCron(cronExpr);
+      if (!checked.valid) throw new Error(`Biểu thức cron không hợp lệ: ${checked.error}`);
+    }
     const existing = id ? this.get(id) : null;
     if (id && !existing) return null;
     const now = new Date().toISOString();
     const item = {
       id: id || (typeof input.id === "string" && input.id ? input.id : randomUUID()),
       name: String(input.name || "Lịch chạy").slice(0, 120),
-      flowId,
+      targetType,
+      flowId: targetType === "flow" ? flowId : "",
+      crawlerId: targetType === "crawler" ? crawlerId : null,
       profiles,
       kind,
-      cron: kind === "cron" ? String(input.cron || "0 * * * *").slice(0, 80) : "",
+      cron: cronExpr,
       intervalMinutes: kind === "interval" ? Math.max(1, Number(input.intervalMinutes) || 60) : null,
       enabled: input.enabled !== false,
       catchUp: input.catchUp === undefined ? (existing?.catchUp !== false) : input.catchUp !== false,

@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const Database = require("better-sqlite3");
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 function defaultDataDir() {
   return process.env.AUTOFLOW_DATA_DIR
@@ -171,16 +171,75 @@ function migrateSchema(db) {
       finished_at TEXT,
       pages_crawled INTEGER NOT NULL DEFAULT 0,
       items_count INTEGER NOT NULL DEFAULT 0,
+      new_items_count INTEGER NOT NULL DEFAULT 0,
+      duplicate_count INTEGER NOT NULL DEFAULT 0,
+      schedule_id TEXT,
       error TEXT,
       items_json TEXT NOT NULL DEFAULT '[]',
       logs_json TEXT NOT NULL DEFAULT '[]'
     );
     CREATE INDEX IF NOT EXISTS idx_crawler_runs_started ON crawler_runs(started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS crawler_seen (
+      crawler_id TEXT NOT NULL,
+      dedupe_hash TEXT NOT NULL,
+      item_key TEXT,
+      first_seen_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      last_hash TEXT,
+      PRIMARY KEY (crawler_id, dedupe_hash)
+    );
+    CREATE INDEX IF NOT EXISTS idx_crawler_seen_crawler ON crawler_seen(crawler_id);
+
+    CREATE TABLE IF NOT EXISTS webhooks (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      secret TEXT NOT NULL,
+      target_type TEXT NOT NULL DEFAULT 'flow',
+      target_id TEXT NOT NULL,
+      profiles_json TEXT NOT NULL DEFAULT '["default"]',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      wait_for_result INTEGER NOT NULL DEFAULT 0,
+      close_profile_after INTEGER NOT NULL DEFAULT 0,
+      trigger_count INTEGER NOT NULL DEFAULT 0,
+      last_triggered_at TEXT,
+      last_status TEXT,
+      last_run_id TEXT,
+      last_error TEXT,
+      created_at TEXT,
+      updated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_webhooks_slug ON webhooks(slug);
+
+    CREATE TABLE IF NOT EXISTS webhook_logs (
+      id TEXT PRIMARY KEY,
+      webhook_id TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      status TEXT NOT NULL,
+      run_id TEXT,
+      remote_ip TEXT,
+      payload_preview TEXT,
+      error TEXT,
+      created_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_webhook_logs_hook ON webhook_logs(webhook_id, created_at DESC);
   `);
 
   ensureColumn(db, "schedules", "close_profile_after", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(db, "schedules", "target_type", "TEXT NOT NULL DEFAULT 'flow'");
+  ensureColumn(db, "schedules", "crawler_id", "TEXT");
   ensureColumn(db, "profiles", "restore_tabs", "INTEGER NOT NULL DEFAULT 1");
   ensureColumn(db, "profiles", "tags_json", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, "profiles", "human_mode", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "profiles", "auto_rotate_proxy", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "proxies", "status", "TEXT NOT NULL DEFAULT 'unknown'");
+  ensureColumn(db, "proxies", "fail_count", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "proxies", "disabled_until", "TEXT");
+  ensureColumn(db, "proxies", "last_latency_ms", "INTEGER");
+  ensureColumn(db, "crawler_runs", "new_items_count", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "crawler_runs", "duplicate_count", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(db, "crawler_runs", "schedule_id", "TEXT");
 
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get("schema_version");
   if (!row) {

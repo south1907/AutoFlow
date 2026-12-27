@@ -3,7 +3,7 @@
 const COMMON = ["description", "disableBlock", "breakpoint"];
 const SELECTOR = ["findBy", "selector", "waitForSelector", "waitSelectorTimeout"];
 const VAR_OUT = ["assignVariable", "variableName"];
-const AFTER = ["delay", "stepRetryCount", "stepRetryDelayMs", "continueOnError"];
+const AFTER = ["delay", "stepRetryCount", "stepRetryDelayMs", "continueOnError", "enableErrorBranch", "errorVariable"];
 const specs = {
   navigate: { label: "Mở URL", icon: "↗", category: "Trình duyệt", fields: [...COMMON, "url", "waitForNavigation", "waitTabLoaded", "active", ...AFTER], outs: ["out"] },
   new_tab: { label: "Mở tab mới", icon: "▣", category: "Trình duyệt", fields: [...COMMON, "url", "waitForNavigation", ...AFTER], outs: ["out"] },
@@ -18,12 +18,12 @@ const specs = {
   zoom: { label: "Zoom trang", icon: "⊕", category: "Trình duyệt", fields: [...COMMON, "factor", ...AFTER], outs: ["out"] },
   cookies: { label: "Cookie runtime", icon: "◎", category: "Trình duyệt", fields: [...COMMON, "mode", "useJson", "cookiesJson", "cookieName", "cookieValue", "cookieUrl", "cookieDomain", "cookiePath", "httpOnly", "secure", "sameSite", ...VAR_OUT, ...AFTER], outs: ["out"] },
   click: { label: "Nhấp phần tử", icon: "◎", category: "Tương tác", fields: [...COMMON, ...SELECTOR, "selectOption", "clickDelay", "humanClick", ...AFTER], outs: ["out"] },
-  click_at: { label: "Nhấp tọa độ", icon: "⌖", category: "Tương tác", fields: [...COMMON, "x", "y", ...AFTER], outs: ["out"] },
-  hover: { label: "Hover phần tử", icon: "⌒", category: "Tương tác", fields: [...COMMON, ...SELECTOR, ...AFTER], outs: ["out"] },
-  scroll: { label: "Cuộn trang", icon: "↕", category: "Tương tác", fields: [...COMMON, "findBy", "selector", "delta_x", "delta_y", "x", "y", ...AFTER], outs: ["out"] },
-  mouse_move: { label: "Di chuyển chuột", icon: "⌖", category: "Tương tác", fields: [...COMMON, "x", "y", "steps", ...AFTER], outs: ["out"] },
-  type: { label: "Nhập văn bản", icon: "⌨", category: "Tương tác", fields: [...COMMON, ...SELECTOR, "text", "clearValue", "submit", "typingDelay", ...AFTER], outs: ["out"] },
-  keyboard: { label: "Gõ vào focus", icon: "⌥", category: "Tương tác", fields: [...COMMON, "text", ...AFTER], outs: ["out"] },
+  click_at: { label: "Nhấp tọa độ", icon: "⌖", category: "Tương tác", fields: [...COMMON, "x", "y", "humanClick", ...AFTER], outs: ["out"] },
+  hover: { label: "Hover phần tử", icon: "⌒", category: "Tương tác", fields: [...COMMON, ...SELECTOR, "humanHover", ...AFTER], outs: ["out"] },
+  scroll: { label: "Cuộn trang", icon: "↕", category: "Tương tác", fields: [...COMMON, "findBy", "selector", "delta_x", "delta_y", "x", "y", "humanScroll", ...AFTER], outs: ["out"] },
+  mouse_move: { label: "Di chuyển chuột", icon: "⌖", category: "Tương tác", fields: [...COMMON, "x", "y", "steps", "bezier", ...AFTER], outs: ["out"] },
+  type: { label: "Nhập văn bản", icon: "⌨", category: "Tương tác", fields: [...COMMON, ...SELECTOR, "text", "clearValue", "submit", "typingDelay", "humanType", "humanTypos", ...AFTER], outs: ["out"] },
+  keyboard: { label: "Gõ vào focus", icon: "⌥", category: "Tương tác", fields: [...COMMON, "text", "typingDelay", "humanType", "humanTypos", ...AFTER], outs: ["out"] },
   press: { label: "Nhấn phím", icon: "⏎", category: "Tương tác", fields: [...COMMON, "key", ...AFTER], outs: ["out"] },
   wait: { label: "Chờ phần tử", icon: "⏱", category: "Tương tác", fields: [...COMMON, ...SELECTOR, ...AFTER], outs: ["out"] },
   evaluate: { label: "Chạy JS (Trang)", icon: "{ }", category: "Tương tác", fields: [...COMMON, "expression", ...VAR_OUT, ...AFTER], outs: ["out"] },
@@ -58,6 +58,9 @@ const specs = {
   tab_url: { label: "Lấy URL tab", icon: "🔗", category: "Trình duyệt", fields: [...COMMON, "tabMode", ...VAR_OUT, ...AFTER], outs: ["out"] },
   emulate: { label: "Emulate thiết bị", icon: "📱", category: "Trình duyệt", fields: [...COMMON, "deviceModel", ...AFTER], outs: ["out"] },
   network_toggle: { label: "Bật/tắt mạng", icon: "⏻", category: "Trình duyệt", fields: [...COMMON, "offline", ...AFTER], outs: ["out"] },
+  resource_block: { label: "Chặn tài nguyên", icon: "⊘", category: "Trình duyệt", fields: [...COMMON, "enabled", "resourceTypes", "urlPatterns", ...AFTER], outs: ["out"] },
+  network_sniffer: { label: "Bắt XHR / API", icon: "📡", category: "Dữ liệu", fields: [...COMMON, "mode", "urlPattern", "method", "resourceTypes", "parseJson", "clear", ...VAR_OUT, ...AFTER], outs: ["out"] },
+  wait_response: { label: "Chờ API Response", icon: "⌛", category: "Tương tác", fields: [...COMMON, "urlPattern", "method", "statusCode", "timeout", "parseJson", ...VAR_OUT, ...AFTER], outs: ["out"] },
   tab_loaded: { label: "Chờ tab load", icon: "⏳", category: "Trình duyệt", fields: [...COMMON, "waitForNavigation", "timeout", ...AFTER], outs: ["out"] },
   window_state: { label: "Trạng thái cửa sổ", icon: "⬜", category: "Trình duyệt", fields: [...COMMON, "windowState", ...AFTER], outs: ["out"] },
   create_element: { label: "Tạo element", icon: "</>", category: "Tương tác", fields: [...COMMON, ...SELECTOR, "html", "css", "insertAt", ...AFTER], outs: ["out"] },
@@ -77,7 +80,8 @@ const specs = {
   block_package: { label: "Block package", icon: "📦", category: "Chung", fields: [...COMMON, "name", "blocks", ...AFTER], outs: ["out"] },
   trigger: { label: "Trigger", icon: "▶", category: "Logic", fields: [...COMMON, "triggerData", ...AFTER], outs: ["out"] },
   end_flow: { label: "Kết thúc flow", icon: "■", category: "Logic", fields: [...COMMON], outs: ["out"] },
-  execute_workflow: { label: "Chạy workflow khác", icon: "↗", category: "Logic", fields: [...COMMON, "workflowId", ...AFTER], outs: ["out"] },
+  throw_error: { label: "Phát lỗi (Throw)", icon: "!", category: "Logic", fields: [...COMMON, "message", ...AFTER], outs: ["out"] },
+  execute_workflow: { label: "Chạy workflow khác", icon: "↗", category: "Logic", fields: [...COMMON, "workflowId", "isolateVariables", "inputMapping", "outputMapping", ...VAR_OUT, ...AFTER], outs: ["out"] },
   workflow_state: { label: "Workflow state", icon: "⚙", category: "Logic", fields: [...COMMON, "stateAction", ...AFTER], outs: ["out"] },
   wait_connections: { label: "Chờ kết nối", icon: "◷", category: "Logic", fields: [...COMMON, "milliseconds", ...AFTER], outs: ["out"] },
   conditions: { label: "Điều kiện", icon: "◇", category: "Logic", fields: [...COMMON, "rules", "retryConditions", "retryCount", "retryTimeout", ...AFTER], outs: ["true", "false"] },
@@ -282,14 +286,31 @@ const FIELD_META = {
   fileId: { label: "File ID", type: "text", section: "Cấu hình" },
   query: { label: "Drive query", type: "text", section: "Cấu hình", wide: true },
   fileName: { label: "Tên file upload", type: "text", section: "Cấu hình" },
-  workflowId: { label: "Workflow ID", type: "text", section: "Cấu hình", wide: true },
+  workflowId: { label: "Workflow con", type: "select", section: "Cấu hình", wide: true, options: [] },
+  isolateVariables: { label: "Cô lập biến (chỉ truyền inputMapping)", type: "checkbox", section: "Cấu hình" },
+  inputMapping: { label: "Input Mapping (JSON)", type: "textarea", section: "Cấu hình", wide: true, placeholder: '{"url":"{{variables.targetUrl}}"}' },
+  outputMapping: { label: "Output Mapping (JSON)", type: "textarea", section: "Cấu hình", wide: true, placeholder: '{"childResult":"parentVar"}' },
+  humanHover: { label: "Di chuột Bézier tự nhiên", type: "checkbox", section: "Cấu hình" },
+  humanScroll: { label: "Cuộn quán tính tự nhiên", type: "checkbox", section: "Cấu hình" },
+  bezier: { label: "Di chuyển đường cong Bézier", type: "checkbox", section: "Cấu hình" },
+  humanType: { label: "Gõ phím tốc độ người thật", type: "checkbox", section: "Cấu hình" },
+  humanTypos: { label: "Mô phỏng gõ nhầm + Backspace (~3%)", type: "checkbox", section: "Cấu hình" },
+  enabled: { label: "Bật chặn tài nguyên", type: "checkbox", section: "Cấu hình" },
+  resourceTypes: { label: "Loại tài nguyên", type: "text", section: "Cấu hình", wide: true, placeholder: "image, media, font, stylesheet" },
+  urlPatterns: { label: "URL patterns (mỗi dòng 1 mẫu)", type: "textarea", section: "Cấu hình", wide: true, placeholder: "*google-analytics*\n*doubleclick*" },
+  urlPattern: { label: "URL Pattern (chuỗi, * hoặc /regex/)", type: "text", section: "Cấu hình", wide: true, placeholder: "/api/v1/products" },
+  statusCode: { label: "HTTP Status (0 = bất kỳ)", type: "number", section: "Cấu hình", placeholder: "200" },
+  parseJson: { label: "Tự parse JSON response", type: "checkbox", section: "Cấu hình" },
+  clear: { label: "Xóa buffer khi bắt đầu/đọc", type: "checkbox", section: "Cấu hình" },
   triggerData: { label: "Trigger payload JSON", type: "textarea", section: "Cấu hình", wide: true },
   stateAction: { label: "State action", type: "select", section: "Cấu hình", options: [
     { value: "stop-current", label: "Stop current" }, { value: "stop-all", label: "Stop all" }, { value: "list", label: "List runs" }
   ] },
   stepRetryCount: { label: "Thử lại khi lỗi (số lần)", type: "number", section: "Chạy", placeholder: "0" },
   stepRetryDelayMs: { label: "Nghỉ giữa các lần thử (ms)", type: "number", section: "Chạy", placeholder: "1000" },
-  continueOnError: { label: "Bỏ qua lỗi và chạy tiếp", type: "checkbox", section: "Chạy" }
+  continueOnError: { label: "Bỏ qua lỗi và chạy tiếp", type: "checkbox", section: "Chạy" },
+  enableErrorBranch: { label: "Bật nhánh bắt lỗi (cổng error đỏ)", type: "checkbox", section: "Chạy" },
+  errorVariable: { label: "Biến lưu lỗi (ngoài $lastError)", type: "text", section: "Chạy", placeholder: "lastErr" }
 };
 
 const RULE_OP_OPTIONS = [
@@ -436,6 +457,9 @@ const defaults = {
   tab_url: { ...stepBase, tabMode: "active-tab", ...stepVar, variableName: "tabUrl" },
   emulate: { ...stepBase, deviceModel: "iPhone 11" },
   network_toggle: { ...stepBase, offline: false },
+  resource_block: { ...stepBase, enabled: true, resourceTypes: "image, media, font", urlPatterns: "" },
+  network_sniffer: { ...stepBase, mode: "start", urlPattern: "", method: "", resourceTypes: "xhr,fetch", parseJson: true, clear: false, ...stepVar, variableName: "networkEntries" },
+  wait_response: { ...stepBase, urlPattern: "/api/", method: "", statusCode: 0, timeout: 15000, parseJson: true, ...stepVar, variableName: "apiResponse" },
   tab_loaded: { ...stepBase, waitForNavigation: "load", timeout: 30000 },
   window_state: { ...stepBase, windowState: "maximized" },
   create_element: { ...stepBase, ...stepSel, selector: "body", html: "<div class='fox'>Hi</div>", css: "", insertAt: "append" },
@@ -454,7 +478,8 @@ const defaults = {
   block_package: { ...stepBase, name: "Package", collapsed: false, blocks: [] },
   trigger: { ...stepBase, triggerData: "{\"source\":\"manual\"}" },
   end_flow: { ...stepBase },
-  execute_workflow: { ...stepBase, workflowId: "" },
+  throw_error: { ...stepBase, message: "Có lỗi xảy ra" },
+  execute_workflow: { ...stepBase, workflowId: "", isolateVariables: false, inputMapping: "{}", outputMapping: "{}", assignVariable: false, variableName: "subResult" },
   workflow_state: { ...stepBase, stateAction: "list" },
   wait_connections: { ...stepBase, milliseconds: 0 },
   conditions: {
@@ -1538,6 +1563,11 @@ function renderProfilesTable() {
       mk(profile.is_running ? "■" : "▶", () => api(`/api/profiles/${encodeURIComponent(profile.name)}/${profile.is_running ? "stop" : "launch"}`, { method: "POST" }).then((r) => { if (r?.warnings?.length) showToast(r.warnings.map(w => w.message).join(" · "), true); else if (r?.message) showToast(r.message); refreshProfilesPage(); refreshConnection(); }), profile.is_running ? "Dừng trình duyệt" : "Mở trình duyệt"),
       mk("◎", () => { state.browserLiveProfile = profile.name; return navigate("/browser"); }, "Browser Live Inspector"),
       mk("⌖", () => openProfileIpCheckDialog(profile), "Check IP · timezone/locale theo proxy"),
+      mk("⇄", async () => {
+        const r = await api(`/api/profiles/${encodeURIComponent(profile.name)}/rotate-proxy`, { method: "POST", body: {} });
+        showToast(`Đã xoay proxy (${r.mode}): ${r.proxy}`);
+        refreshProfilesPage();
+      }, "Xoay nhanh sang proxy khỏe từ pool"),
       mk("⌘", () => openProfileFingerprintDialog(profile), "Xem / Tạo mới Fingerprint"),
       mk("◈", () => openProfileCookiesDialog(profile), "Export / Import Cookies"),
       mk("✎", () => editProfile(profile), "Sửa profile"),
@@ -1558,7 +1588,7 @@ function renderProfilesTable() {
       badge.title = warnings.map(w => w.message).join("\n");
       tdName.append(badge);
     }
-    const tdEngine = make("td", "", `Chrome${profile.headless ? " (headless)" : ""}${profile.turnstile ? " · TS" : ""}`);
+    const tdEngine = make("td", "", `Chrome${profile.headless ? " (headless)" : ""}${profile.turnstile ? " · TS" : ""}${profile.human_mode ? " · Human" : ""}${profile.auto_rotate_proxy ? " · AutoPX" : ""}`);
     const tdProxy = make("td", "", profile.proxy_masked || profile.proxy || "—");
     const geoText = (() => {
       if (profile.effective_geo) return `${profile.effective_geo.timezone} · ${profile.effective_geo.locale}`;
@@ -1726,6 +1756,8 @@ async function editProfile(profile = null) {
     { name: "tags", label: "Nhóm / Tags (cách nhau bằng dấu phẩy)", value: Array.isArray(profile?.tags) ? profile.tags.join(", ") : "", placeholder: "facebook, team-a, vip" },
     { name: "headless", label: "Chạy Headless (ẩn cửa sổ)", type: "checkbox", value: Boolean(profile?.headless) },
     { name: "turnstile", label: "Bật Turnstile solver tự động", type: "checkbox", value: Boolean(profile?.turnstile) },
+    { name: "human_mode", label: "Chế độ người thật mặc định (chuột Bézier, gõ phím & cuộn tự nhiên)", type: "checkbox", value: Boolean(profile?.human_mode) },
+    { name: "auto_rotate_proxy", label: "Tự động xoay Proxy nóng từ pool khi gặp lỗi", type: "checkbox", value: Boolean(profile?.auto_rotate_proxy) },
     { name: "restore_tabs", label: "Khôi phục các tab phiên trước khi mở lại", type: "checkbox", value: profile ? profile.restore_tabs !== false : true },
     { name: "socialEnabled", label: "Social — quản lý trên màn Social", type: "checkbox", value: profile ? profile.socialEnabled !== false : true }
   ], async payload => {
@@ -1776,9 +1808,16 @@ async function refreshProxies() {
         ? `✓ ${lc.latency_ms ?? "?"}ms · ${lc.ip || "OK"}${lc.country_code ? ` (${lc.country_code}${lc.city ? ` · ${lc.city}` : ""})` : ""}`
         : `✕ ${lc.error || "Lỗi kết nối"}`;
     const maskedVal = String(proxy.value || "").replace(/:\/\/([^:@]+):([^@]+)@/, "://$1:***@").replace(/^([^:]+):(\d+):([^:]+):.+$/, "$1:$2:$3:***");
+    const tdHealth = make("td");
+    const hStatus = proxy.status || "unknown";
+    const hLabel = hStatus === "healthy" ? "Khỏe" : hStatus === "degraded" ? "Chậm" : hStatus === "dead" ? "Lỗi" : "Chưa KT";
+    const hMeta = proxy.lastLatencyMs != null ? ` · ${proxy.lastLatencyMs}ms` : "";
+    const cooldownActive = proxy.disabledUntil && Date.parse(proxy.disabledUntil) > Date.now();
+    tdHealth.append(make("span", `proxy-health ${hStatus}`, `${hLabel}${hMeta}${cooldownActive ? " (cooldown)" : ""}`));
     tr.append(
       make("td", "", proxy.name),
       make("td", "", maskedVal),
+      tdHealth,
       make("td", "", lastCheckText),
       make("td", "muted", formatDateTime(proxy.createdAt)),
       tdA
@@ -1855,39 +1894,60 @@ async function refreshScheduleHistory() {
 async function openScheduleDialog(schedule = null) {
   if (!state.flows.length) await loadFlows();
   if (!state.profiles.length) await refreshProfiles();
+  if (!crawlerState.list.length) {
+    try { crawlerState.list = (await api("/api/crawlers")).crawlers || []; } catch {}
+  }
   const flowOptions = state.flows.map(flow => ({
     value: flow.id,
     label: flow.name || flow.id
+  }));
+  const crawlerOptions = crawlerState.list.map(c => ({
+    value: c.id,
+    label: c.name || c.id
   }));
   const profileOptions = state.profiles.map(profile => ({
     value: profile.name,
     label: profile.name,
     hint: profile.is_running ? "đang mở" : ""
   }));
-  if (!flowOptions.length) {
-    showToast("Chưa có flow — tạo flow trước", true);
-    return;
-  }
-  if (!profileOptions.length) {
-    showToast("Chưa có profile — tạo profile trước", true);
+  if (!flowOptions.length && !crawlerOptions.length) {
+    showToast("Chưa có flow hoặc crawler — hãy tạo trước", true);
     return;
   }
   const editing = Boolean(schedule?.id);
+  const initialTargetType = schedule?.targetType === "crawler" || (!flowOptions.length && crawlerOptions.length) ? "crawler" : "flow";
   const defaultProfiles = editing
     ? (schedule.profiles || [])
-    : (getSelectedRunProfiles().length ? getSelectedRunProfiles() : [profileOptions[0].value]);
+    : (getSelectedRunProfiles().length ? getSelectedRunProfiles() : (profileOptions[0] ? [profileOptions[0].value] : []));
   await openFormDialog(editing ? "Sửa lịch" : "Thêm lịch", [
     { name: "name", label: "Tên", value: schedule?.name || "Lịch mới" },
     {
-      name: "flowId",
-      label: "Flow",
+      name: "targetType",
+      label: "Loại mục tiêu",
       type: "select",
-      value: schedule?.flowId || state.flow?.id || flowOptions[0].value,
-      options: flowOptions
+      value: initialTargetType,
+      options: [
+        { value: "flow", label: "Workflow" },
+        { value: "crawler", label: "Visual Crawler" }
+      ]
+    },
+    {
+      name: "flowId",
+      label: "Workflow",
+      type: "select",
+      value: schedule?.flowId || state.flow?.id || flowOptions[0]?.value || "",
+      options: flowOptions.length ? flowOptions : [{ value: "", label: "(Chưa có workflow)" }]
+    },
+    {
+      name: "crawlerId",
+      label: "Crawler",
+      type: "select",
+      value: schedule?.crawlerId || crawlerOptions[0]?.value || "",
+      options: crawlerOptions.length ? crawlerOptions : [{ value: "", label: "(Chưa có crawler)" }]
     },
     {
       name: "profiles",
-      label: "Profile",
+      label: "Profile (bắt buộc với Workflow; tuỳ chọn ghi đè pool với Crawler)",
       type: "multiselect",
       value: defaultProfiles,
       options: profileOptions,
@@ -1895,26 +1955,32 @@ async function openScheduleDialog(schedule = null) {
     },
     {
       name: "kind",
-      label: "Loại",
+      label: "Loại lịch",
       type: "select",
       value: schedule?.kind || "interval",
-      options: [{ value: "interval", label: "Interval" }, { value: "cron", label: "Cron" }]
+      options: [{ value: "interval", label: "Interval (mỗi N phút)" }, { value: "cron", label: "Cron (5 trường / @daily / MON-FRI)" }]
     },
     { name: "intervalMinutes", label: "Phút (interval)", value: String(schedule?.intervalMinutes ?? 60) },
-    { name: "cron", label: "Cron", value: schedule?.cron || "0 * * * *" },
+    { name: "cron", label: "Cron (vd: */15 9-17 * * MON-FRI hoặc @hourly)", value: schedule?.cron || "0 * * * *" },
     { name: "catchUp", label: "Chạy bù khi app mở lại", type: "checkbox", value: schedule?.catchUp !== false },
     { name: "closeProfileAfter", label: "Đóng profile sau khi chạy xong", type: "checkbox", value: schedule ? schedule.closeProfileAfter !== false : true },
     { name: "retryCount", label: "Số lần thử lại", type: "number", value: String(schedule?.retryCount ?? 2) },
     { name: "retryBackoffSeconds", label: "Backoff ban đầu (giây)", type: "number", value: String(schedule?.retryBackoffSeconds ?? 30) },
     { name: "enabled", label: "Bật", type: "checkbox", value: schedule ? schedule.enabled !== false : true }
   ], async body => {
+    const targetType = body.targetType === "crawler" ? "crawler" : "flow";
     const profiles = Array.isArray(body.profiles) ? body.profiles.filter(Boolean) : [];
-    if (!body.flowId) throw new Error("Chọn flow");
-    if (!profiles.length) throw new Error("Chọn ít nhất một profile");
-    const flow = state.flows.find(f => f.id === body.flowId) || (state.flow?.id === body.flowId ? state.flow : null);
-    if (flow && body.enabled !== false) assertSelectedProfilesMatchFlow(flow, profiles);
+    if (targetType === "crawler") {
+      if (!body.crawlerId) throw new Error("Chọn Crawler");
+    } else {
+      if (!body.flowId) throw new Error("Chọn Workflow");
+      if (!profiles.length) throw new Error("Chọn ít nhất một profile");
+      const flow = state.flows.find(f => f.id === body.flowId) || (state.flow?.id === body.flowId ? state.flow : null);
+      if (flow && body.enabled !== false) assertSelectedProfilesMatchFlow(flow, profiles);
+    }
     const payload = {
       ...body,
+      targetType,
       profiles,
       intervalMinutes: Number(body.intervalMinutes) || 60,
       retryCount: Number(body.retryCount) || 0,
@@ -1929,6 +1995,34 @@ async function openScheduleDialog(schedule = null) {
     }
     refreshSchedules();
   });
+  const form = $("form-dialog-body");
+  const typeSel = form.querySelector('select[name="targetType"]');
+  const flowWrap = form.querySelector('select[name="flowId"]')?.closest("label");
+  const crawlWrap = form.querySelector('select[name="crawlerId"]')?.closest("label");
+  const cronInput = form.querySelector('input[name="cron"]');
+  const syncTarget = () => {
+    const isCrawler = typeSel?.value === "crawler";
+    if (flowWrap) flowWrap.hidden = isCrawler;
+    if (crawlWrap) crawlWrap.hidden = !isCrawler;
+  };
+  if (typeSel) {
+    typeSel.onchange = syncTarget;
+    syncTarget();
+  }
+  if (cronInput) {
+    const hint = make("div", "field-hint", "");
+    cronInput.closest("label")?.append(hint);
+    const checkCron = async () => {
+      try {
+        const res = await api("/api/cron/validate", { method: "POST", body: { cron: cronInput.value } });
+        hint.textContent = res.valid
+          ? `✓ Hợp lệ · Lần chạy kế tiếp: ${res.nextRunAt ? formatDateTime(res.nextRunAt) : "—"}`
+          : `✕ ${res.error}`;
+      } catch {}
+    };
+    cronInput.oninput = () => checkCron();
+    checkCron();
+  }
 }
 
 function getFilteredSchedules() {
@@ -1970,13 +2064,16 @@ function renderSchedulesTable() {
   if (!filtered.length) {
     const tr = make("tr");
     const td = make("td", "muted", state.schedules.length ? "Không có lịch khớp bộ lọc." : "Chưa có lịch.");
-    td.colSpan = 8;
+    td.colSpan = 9;
     tr.append(td);
     tbody.append(tr);
     return;
   }
   for (const item of filtered) {
+    const isCrawler = item.targetType === "crawler";
     const flow = state.flows.find(f => f.id === item.flowId);
+    const crawler = crawlerState.list.find(c => c.id === item.crawlerId);
+    const targetLabel = isCrawler ? `[Crawler] ${crawler?.name || item.crawlerId || "—"}` : (flow?.name || item.flowId);
     const tr = make("tr");
     const actions = make("div", "row-actions");
     const enabled = item.enabled !== false;
@@ -2016,8 +2113,9 @@ function renderSchedulesTable() {
     actions.append(toggle, run, hist, edit, del);
     const tdAct = make("td"); tdAct.append(actions);
     tr.append(
-      make("td", "", item.name), make("td", "", flow?.name || item.flowId), make("td", "", item.profiles.join(", ")),
+      make("td", "", item.name), make("td", "", targetLabel), make("td", "", (item.profiles || []).join(", ") || (isCrawler ? "(pool crawler)" : "—")),
       make("td", "", item.kind === "cron" ? item.cron : `Mỗi ${item.intervalMinutes} phút`),
+      make("td", "muted", item.nextRunAt ? formatDateTime(item.nextRunAt) : "—"),
       make("td", "", `${enabled ? "Bật" : "Tắt"} · ${item.lastStatus || "never"}${item.lastError ? ` · ${item.lastError}` : ""}`),
       make("td", "", `${item.retryAttempt || 0}/${item.retryCount || 0}${item.retryAt ? ` · ${new Date(item.retryAt).toLocaleTimeString()}` : ""}`),
       make("td", "muted", formatDateTime(item.createdAt)),
@@ -2309,7 +2407,129 @@ async function loadSettings() {
   if (form.notifyOnSuccess) form.notifyOnSuccess.checked = Boolean(data.notifyOnSuccess);
   if (form.notifyOnError) form.notifyOnError.checked = data.notifyOnError !== false;
   if (form.notifyOnCrash) form.notifyOnCrash.checked = data.notifyOnCrash !== false;
-  $("settings-hint").textContent = "Chế độ Web Standalone · Local Chrome (puppeteer-real-browser + anti-detect).";
+  $("settings-hint").textContent = "Chế độ Web Standalone · Local Chrome (puppeteer-real-browser + anti-detect v3.0).";
+  refreshVaultStatus().catch(() => {});
+}
+
+async function refreshVaultStatus() {
+  const el = $("vault-status-text");
+  if (!el) return;
+  try {
+    const st = await api("/api/security/vault-status");
+    const src = st.source === "env" ? "Biến môi trường AUTOFLOW_ENCRYPTION_KEY" : "File khóa data/.autoflow.key (0600)";
+    el.textContent = `AES-256-GCM đang bật (${src}) · Đã mã hoá: ${st.totalEncrypted} trường · Chưa mã hoá (cũ): ${st.totalPlaintext} trường.`;
+  } catch (err) {
+    el.textContent = `Không đọc được trạng thái Vault: ${err.message}`;
+  }
+}
+
+async function openWebhookDialog(hook = null) {
+  if (!state.flows.length) await loadFlows();
+  if (!crawlerState.list.length) {
+    try { crawlerState.list = (await api("/api/crawlers")).crawlers || []; } catch {}
+  }
+  const flowOpts = state.flows.map(f => ({ value: f.id, label: f.name || f.id }));
+  const crawlOpts = crawlerState.list.map(c => ({ value: c.id, label: c.name || c.id }));
+  const editing = Boolean(hook?.id);
+  const initialType = hook?.targetType === "crawler" || (!flowOpts.length && crawlOpts.length) ? "crawler" : "flow";
+  await openFormDialog(editing ? "Sửa Webhook Trigger" : "Tạo Webhook Trigger", [
+    { name: "name", label: "Tên webhook", value: hook?.name || "Trigger mới" },
+    { name: "slug", label: "Slug URL (/api/hooks/<slug>)", value: hook?.slug || "", placeholder: "để trống để tự sinh" },
+    { name: "targetType", label: "Loại đích", type: "select", value: initialType, options: [{ value: "flow", label: "Workflow" }, { value: "crawler", label: "Crawler" }] },
+    { name: "flowId", label: "Workflow đích", type: "select", value: (hook?.targetType === "flow" ? hook.targetId : "") || flowOpts[0]?.value || "", options: flowOpts.length ? flowOpts : [{ value: "", label: "(Chưa có workflow)" }] },
+    { name: "crawlerId", label: "Crawler đích", type: "select", value: (hook?.targetType === "crawler" ? hook.targetId : "") || crawlOpts[0]?.value || "", options: crawlOpts.length ? crawlOpts : [{ value: "", label: "(Chưa có crawler)" }] },
+    { name: "profiles", label: "Profiles mặc định (cách nhau dấu phẩy)", value: (hook?.profiles || ["default"]).join(", "), placeholder: "default" },
+    { name: "waitForResult", label: "Chờ chạy xong rồi trả JSON kết quả (tối đa 60s)", type: "checkbox", value: Boolean(hook?.waitForResult) },
+    { name: "closeProfileAfter", label: "Đóng profile sau khi chạy xong", type: "checkbox", value: Boolean(hook?.closeProfileAfter) },
+    { name: "enabled", label: "Đang bật", type: "checkbox", value: hook ? hook.enabled !== false : true }
+  ], async body => {
+    const targetType = body.targetType === "crawler" ? "crawler" : "flow";
+    const targetId = targetType === "crawler" ? body.crawlerId : body.flowId;
+    if (!targetId) throw new Error("Chọn Workflow hoặc Crawler đích");
+    const payload = {
+      name: body.name,
+      slug: body.slug,
+      targetType,
+      targetId,
+      profiles: String(body.profiles || "default").split(",").map(s => s.trim()).filter(Boolean),
+      waitForResult: Boolean(body.waitForResult),
+      closeProfileAfter: Boolean(body.closeProfileAfter),
+      enabled: Boolean(body.enabled)
+    };
+    const saved = editing
+      ? await api(`/api/webhooks/${hook.id}`, { method: "PUT", body: payload })
+      : await api("/api/webhooks", { method: "POST", body: payload });
+    showToast(saved.secret ? `Đã tạo webhook! Secret: ${saved.secret}` : "Đã cập nhật webhook");
+    refreshWebhooks();
+  });
+  const form = $("form-dialog-body");
+  const typeSel = form.querySelector('select[name="targetType"]');
+  const fWrap = form.querySelector('select[name="flowId"]')?.closest("label");
+  const cWrap = form.querySelector('select[name="crawlerId"]')?.closest("label");
+  const sync = () => {
+    const isC = typeSel?.value === "crawler";
+    if (fWrap) fWrap.hidden = isC;
+    if (cWrap) cWrap.hidden = !isC;
+  };
+  if (typeSel) { typeSel.onchange = sync; sync(); }
+}
+
+async function refreshWebhooks() {
+  const tbody = $("webhooks-table")?.querySelector("tbody");
+  if (!tbody) return;
+  const base = `${location.protocol}//${location.host}`;
+  const data = await api("/api/webhooks");
+  const list = data.webhooks || [];
+  tbody.replaceChildren();
+  if (!list.length) {
+    const tr = make("tr");
+    const td = make("td", "muted", "Chưa có Webhook Trigger nào. Bấm ＋ Tạo Webhook để kích hoạt flow từ ngoài.");
+    td.colSpan = 6;
+    tr.append(td);
+    tbody.append(tr);
+    return;
+  }
+  for (const h of list) {
+    const tr = make("tr");
+    const actions = make("div", "row-actions");
+    const mkBtn = (label, title, fn) => {
+      const b = make("button", "icon-button", label);
+      b.type = "button"; b.title = title;
+      b.onclick = () => fn().catch(e => showToast(e.message, true));
+      return b;
+    };
+    actions.append(
+      mkBtn("📋", "Copy lệnh cURL (kèm secret)", async () => {
+        const full = await api(`/api/webhooks/${h.id}?reveal=1`);
+        const cmd = `curl -X POST '${base}/api/hooks/${h.slug}' -H 'Content-Type: application/json' -H 'X-AutoFlow-Secret: ${full.secret}' -d '{"variables":{"source":"webhook"}}'`;
+        await navigator.clipboard?.writeText(cmd).catch(() => {});
+        showToast(`Đã copy cURL cho /api/hooks/${h.slug}`);
+      }),
+      mkBtn("🔑", "Xoay khóa bí mật (Rotate Secret)", async () => {
+        if (!confirm(`Xoay secret cho webhook "${h.name}"? Secret cũ sẽ mất hiệu lực.`)) return;
+        const rot = await api(`/api/webhooks/${h.id}/rotate-secret`, { method: "POST" });
+        await navigator.clipboard?.writeText(rot.secret || "").catch(() => {});
+        showToast(`Đã xoay secret mới (đã copy): ${rot.secretMasked}`);
+        refreshWebhooks();
+      }),
+      mkBtn("✎", "Sửa webhook", () => openWebhookDialog(h)),
+      mkBtn("×", "Xóa webhook", async () => {
+        if (!confirm(`Xóa webhook "${h.name}"?`)) return;
+        await api(`/api/webhooks/${h.id}`, { method: "DELETE" });
+        refreshWebhooks();
+      })
+    );
+    const tdAct = make("td"); tdAct.append(actions);
+    tr.append(
+      make("td", "", h.name),
+      make("td", "", `/api/hooks/${h.slug}`),
+      make("td", "", `${h.targetType === "crawler" ? "Crawler" : "Flow"} · ${h.targetId.slice(0, 12)}`),
+      make("td", "", `${h.enabled ? "Bật" : "Tắt"}${h.waitForResult ? " · Sync" : " · Async"}`),
+      make("td", "", `${h.triggerCount || 0}${h.lastStatus ? ` (${h.lastStatus})` : ""}`),
+      tdAct
+    );
+    tbody.append(tr);
+  }
 }
 
 const DEVELOPER_ENDPOINTS = [
@@ -2361,6 +2581,7 @@ async function refreshDeveloper() {
   } catch (error) {
     $("developer-status").textContent = `Lỗi: ${error.message}`;
   }
+  refreshWebhooks().catch(() => {});
 }
 
 /* -------- Workflow list + canvas -------- */
@@ -3072,6 +3293,7 @@ function field(step, name, { locked = false, rootStep = null } = {}) {
       if (name === "variableName" || name === "assignVariable") step.variable = step.variableName || step.variable;
       markDirty(); refreshStepSummaries(step);
       if (rootStep) refreshStepSummaries(rootStep);
+      if (name === "enableErrorBranch") renderSteps();
       if (depends.includes(name)) renderInspector();
     };
     const label = make("label"); label.append(input, document.createTextNode(" " + meta.label));
@@ -3089,6 +3311,20 @@ function field(step, name, { locked = false, rootStep = null } = {}) {
       options = options.filter(opt => ["list", "copy", "move", "delete", "mkdir", "append"].includes(opt.value));
     } else if (name === "action" && step.type === "zip") {
       options = options.filter(opt => ["zip", "unzip"].includes(opt.value));
+    } else if (name === "mode" && step.type === "network_sniffer") {
+      options = [
+        { value: "start", label: "Bắt đầu ghi (start)" },
+        { value: "read", label: "Đọc kết quả (read)" },
+        { value: "clear", label: "Xóa buffer (clear)" },
+        { value: "stop", label: "Dừng ghi (stop)" }
+      ];
+    } else if (name === "workflowId") {
+      const currentFlowId = state.flow?.id;
+      const list = (state.flows || []).filter(f => f.id !== currentFlowId);
+      options = [{ value: "", label: "-- Chọn workflow con --" }, ...list.map(f => ({ value: f.id, label: `${f.name} (${f.id.slice(0, 8)})` }))];
+      if (step.workflowId && !options.some(o => o.value === step.workflowId)) {
+        options.push({ value: step.workflowId, label: step.workflowId });
+      }
     }
     for (const opt of options) {
       const option = document.createElement("option");
@@ -3448,7 +3684,7 @@ function renderConnections() {
     const path = document.createElementNS(SVG_NS, "path");
     const runEdge = progress.edgeClass(connection.from, connection.to);
     path.setAttribute("d", geometry.d);
-    path.setAttribute("class", `flow-edge${runEdge ? ` ${runEdge}` : ""}`);
+    path.setAttribute("class", `flow-edge${handle === "error" ? " is-error-edge" : ""}${runEdge ? ` ${runEdge}` : ""}`);
     path.setAttribute("marker-end", "url(#edge-arrow)");
     svg.append(path);
     const remove = document.createElementNS(SVG_NS, "g"); remove.setAttribute("class", "edge-remove");
@@ -3712,7 +3948,10 @@ function renderSteps() {
     const spec = specs[step.type]; if (!spec) return;
     const selected = state.selectedStepId === step.id;
     const runClass = nodeRunClass(step.id, progress);
-    const card = make("article", `step-card flow-node compact${spec.outs.length > 1 ? " multi-out" : ""}${selected ? " selected" : ""}${step.disableBlock ? " disabled-block" : ""}${step.breakpoint ? " has-breakpoint" : ""}${runClass ? ` ${runClass}` : ""}`);
+    const hasErrorEdge = (state.flow?.connections || []).some(c => c.from === step.id && c.handle === "error");
+    const allowError = !["while_loop", "repeat_task", "loop_data", "loop_elements", "loop_breakpoint", "end_flow"].includes(step.type);
+    const outs = (allowError && (step.enableErrorBranch || hasErrorEdge)) ? [...spec.outs, "error"] : spec.outs;
+    const card = make("article", `step-card flow-node compact${outs.length > 1 ? " multi-out" : ""}${selected ? " selected" : ""}${step.disableBlock ? " disabled-block" : ""}${step.breakpoint ? " has-breakpoint" : ""}${runClass ? ` ${runClass}` : ""}`);
     card.dataset.stepId = step.id; card.dataset.category = spec.category;
     if (runClass) card.dataset.runStatus = runClass.split(" ")[0];
     card.style.left = `${step.position.x}px`; card.style.top = `${step.position.y}px`; card.style.width = `${NODE_WIDTH}px`;
@@ -3767,9 +4006,9 @@ function renderSteps() {
       selectStep(step.id);
     });
     card.append(connectionPort("input", step.id, null, "Cổng vào"));
-    for (const out of spec.outs) {
-      card.append(connectionPort("output", step.id, out, `Cổng ${out}`));
-      if (out !== "out") card.append(Object.assign(make("span", `port-label ${out}`, out), { style: "" }));
+    for (const out of outs) {
+      card.append(connectionPort("output", step.id, out, out === "error" ? "Cổng bắt lỗi (Catch)" : `Cổng ${out}`));
+      if (out !== "out") card.append(Object.assign(make("span", `port-label ${out}`, out === "error" ? "err" : out), { style: "" }));
     }
     list.append(card);
   });
@@ -4523,6 +4762,55 @@ function bind() {
   });
   $("refresh-connection").onclick = () => refreshConnection();
   $("refresh-developer")?.addEventListener("click", () => refreshDeveloper().catch(e => showToast(e.message, true)));
+  $("refresh-webhooks")?.addEventListener("click", () => refreshWebhooks().catch(e => showToast(e.message, true)));
+  $("new-webhook")?.addEventListener("click", () => openWebhookDialog(null).catch(e => showToast(e.message, true)));
+  $("check-all-proxies")?.addEventListener("click", async () => {
+    try {
+      showToast("Đang kiểm tra sức khỏe toàn bộ kho Proxies...");
+      const r = await api("/api/proxies/check-all", { method: "POST", body: { concurrency: 5 } });
+      showToast(`Kiểm tra xong: ${r.healthy} khỏe · ${r.degraded} chậm · ${r.dead} lỗi`);
+      refreshProxies();
+    } catch (e) { showToast(e.message, true); }
+  });
+  $("vault-refresh-btn")?.addEventListener("click", () => refreshVaultStatus());
+  $("vault-encrypt-btn")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/security/encrypt-existing", { method: "POST" });
+      showToast(`Đã mã hoá thêm ${r.migrated} bản ghi nhạy cảm bằng AES-256-GCM`);
+      refreshVaultStatus();
+    } catch (e) { showToast(e.message, true); }
+  });
+  $("backup-export-btn")?.addEventListener("click", () => {
+    const incFiles = $("backup-include-files")?.checked ? "1" : "0";
+    const incKey = $("backup-include-key")?.checked ? "1" : "0";
+    if (incKey === "1" && !confirm("File backup sẽ chứa khóa giải mã .autoflow.key — hãy lưu ở nơi tuyệt đối bảo mật. Tiếp tục?")) return;
+    window.open(`/api/backup/export?includeFiles=${incFiles}&includeKey=${incKey}`, "_blank");
+  });
+  $("backup-restore-btn")?.addEventListener("click", () => $("backup-restore-file")?.click());
+  $("backup-restore-file")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!confirm(`Khôi phục toàn bộ dữ liệu từ "${file.name}"? Bản sao lưu an toàn của dữ liệu hiện tại sẽ được tạo tự động trong data/backups/.`)) return;
+    try {
+      if ($("backup-status-text")) $("backup-status-text").textContent = "Đang khôi phục workspace...";
+      const buf = await file.arrayBuffer();
+      const res = await fetch("/api/backup/restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/zip" },
+        body: buf
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Khôi phục thất bại");
+      showToast(`Khôi phục thành công! (${data.restoredMetaFiles} profile meta, ${data.restoredUserFiles} files)`);
+      if ($("backup-status-text")) $("backup-status-text").textContent = `✓ Đã khôi phục xong từ ${file.name}. Bản dự phòng lưu tại ${data.safetyBackupPath || "data/backups/"}`;
+      refreshVaultStatus();
+      refreshConnection();
+    } catch (err) {
+      showToast(err.message, true);
+      if ($("backup-status-text")) $("backup-status-text").textContent = `✕ Lỗi: ${err.message}`;
+    }
+  });
   $("open-api-docs")?.addEventListener("click", () => {
     const frame = $("developer-docs-frame");
     if (frame) {
@@ -5293,7 +5581,21 @@ function collectCrawlerPayload() {
         fields: readFieldRows($("cr-fl-fields"))
       },
       pool: { profiles: profiles.length ? profiles : ["default"], concurrency: 1 },
-      rateLimit: { delayMs: Number($("cr-rate-delay")?.value) || 800 }
+      rateLimit: { delayMs: Number($("cr-rate-delay")?.value) || 800 },
+      network: {
+        blockResourceTypes: ($("cr-block-types")?.value || "").split(/[,;\s]+/).map(s => s.trim()).filter(Boolean),
+        blockUrlPatterns: ($("cr-block-urls")?.value || "").split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean),
+        captureApiUrlPattern: ($("cr-api-pattern")?.value || "").trim(),
+        captureApiJsonPath: ($("cr-api-jsonpath")?.value || "").trim(),
+        maxProxyRetries: Number($("cr-proxy-retries")?.value) || 0
+      },
+      dedupe: {
+        enabled: Boolean($("cr-dedupe-enabled")?.checked),
+        keyFields: ($("cr-dedupe-keys")?.value || "").split(/[,;\s]+/).map(s => s.trim()).filter(Boolean),
+        mode: $("cr-dedupe-mode")?.value || "skip",
+        persistAcrossRuns: $("cr-dedupe-persist")?.checked !== false,
+        notifyOnNewItems: Boolean($("cr-dedupe-notify")?.checked)
+      }
     }
   };
 }
@@ -5309,6 +5611,7 @@ function syncCrawlerConditionalUI() {
   if ($("cr-pag-sel-wrap")) $("cr-pag-sel-wrap").hidden = mode !== "click";
   if ($("cr-pag-param-wrap")) $("cr-pag-param-wrap").hidden = mode !== "url_param";
   if ($("cr-fl-body")) $("cr-fl-body").hidden = !$("cr-fl-enabled")?.checked;
+  if ($("cr-dedupe-body")) $("cr-dedupe-body").hidden = !$("cr-dedupe-enabled")?.checked;
   updateCrawlerJsonPreview();
 }
 
@@ -5337,6 +5640,19 @@ function loadCrawlerIntoForm(crawler = null) {
   $("cr-fl-max").value = cfg.followLinks?.maxLinksPerPage ?? 10;
   const flWrap = $("cr-fl-fields"); flWrap.replaceChildren();
   (cfg.followLinks?.fields || []).forEach(f => createCrawlerFieldRow(flWrap, f));
+
+  if ($("cr-block-types")) $("cr-block-types").value = (cfg.network?.blockResourceTypes || []).join(", ");
+  if ($("cr-block-urls")) $("cr-block-urls").value = (cfg.network?.blockUrlPatterns || []).join(", ");
+  if ($("cr-api-pattern")) $("cr-api-pattern").value = cfg.network?.captureApiUrlPattern || "";
+  if ($("cr-api-jsonpath")) $("cr-api-jsonpath").value = cfg.network?.captureApiJsonPath || "";
+  if ($("cr-proxy-retries")) $("cr-proxy-retries").value = cfg.network?.maxProxyRetries ?? 0;
+
+  if ($("cr-dedupe-enabled")) $("cr-dedupe-enabled").checked = Boolean(cfg.dedupe?.enabled);
+  if ($("cr-dedupe-keys")) $("cr-dedupe-keys").value = (cfg.dedupe?.keyFields || []).join(", ");
+  if ($("cr-dedupe-mode")) $("cr-dedupe-mode").value = cfg.dedupe?.mode || "skip";
+  if ($("cr-dedupe-persist")) $("cr-dedupe-persist").checked = cfg.dedupe?.persistAcrossRuns !== false;
+  if ($("cr-dedupe-notify")) $("cr-dedupe-notify").checked = Boolean(cfg.dedupe?.notifyOnNewItems);
+  if ($("cr-seen-count")) $("cr-seen-count").textContent = String(crawler?.seenCount ?? 0);
 
   syncCrawlerConditionalUI();
   renderCrawlerLists();
@@ -5374,7 +5690,8 @@ async function refreshCrawlerRuns() {
 async function loadCrawlerRunDetail(runId) {
   crawlerState.activeRunId = runId;
   const run = await api(`/api/crawler-runs/${encodeURIComponent(runId)}`);
-  $("cr-run-status").textContent = `${run.crawlerName} · ${run.status} · ${run.itemsCount} dòng (${run.pagesCrawled} trang)`;
+  const dupInfo = run.duplicateCount ? ` · bỏ qua ${run.duplicateCount} trùng` : "";
+  $("cr-run-status").textContent = `${run.crawlerName} · ${run.status} · ${run.itemsCount} dòng (${run.pagesCrawled} trang${dupInfo})`;
   $("cr-run-logs").textContent = (run.logs || []).join("\n") || "Chưa có log.";
   const running = run.status === "running";
   $("crawler-stop").hidden = !running;
@@ -5418,6 +5735,16 @@ function bindCrawlerEvents() {
   $("cr-add-fl-field")?.addEventListener("click", () => createCrawlerFieldRow($("cr-fl-fields")));
   $("cr-pag-mode")?.addEventListener("change", syncCrawlerConditionalUI);
   $("cr-fl-enabled")?.addEventListener("change", syncCrawlerConditionalUI);
+  $("cr-dedupe-enabled")?.addEventListener("change", syncCrawlerConditionalUI);
+  $("cr-clear-seen")?.addEventListener("click", async () => {
+    if (!crawlerState.activeId) return showToast("Hãy lưu crawler trước", true);
+    try {
+      const r = await api(`/api/crawlers/${encodeURIComponent(crawlerState.activeId)}/seen`, { method: "DELETE" });
+      showToast(`Đã xóa ${r.cleared || 0} bản ghi chống trùng`);
+      if ($("cr-seen-count")) $("cr-seen-count").textContent = "0";
+      refreshCrawlerPage();
+    } catch (e) { showToast(e.message, true); }
+  });
   $("crawler-form")?.addEventListener("input", updateCrawlerJsonPreview);
 
   const wirePick = (btnId, inputId) => {
